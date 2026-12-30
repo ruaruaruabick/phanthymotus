@@ -373,7 +373,11 @@ RUN mv /usr/sbin/ldconfig /usr/sbin/ldconfig.real && \
     mv -f /usr/sbin/ldconfig.real /usr/sbin/ldconfig && \
     { ldconfig || echo '[build] ldconfig skipped — emulated build, using default search path'; } && \
     rm -rf /var/lib/apt/lists/*
-RUN pip3 install --no-cache-dir -i ${PYPI_MIRROR} phonemizer
+# Pinned like the driveos lock (deploy/driveos/requirements.lock): asr_kws and the
+# Kokoro frontend were tuned against 3.4.x, and the Kokoro layer below asserts
+# exactly that. Left unpinned, a newer PyPI release (3.6.0) silently lands here
+# and the assert fails at build time.
+RUN pip3 install --no-cache-dir -i ${PYPI_MIRROR} phonemizer==3.4.1
 # phonemizer finds libespeak-ng with ctypes.util.find_library, which shells out to
 # `ldconfig -p` — and the ldconfig shimming above means libespeak-ng never makes it
 # into the cache, so find_library returns None and EspeakBackend raises "espeak not
