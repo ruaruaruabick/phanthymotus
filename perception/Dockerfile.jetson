@@ -642,28 +642,29 @@ RUN if [ "${ENABLE_ZIPVOICE}" = "1" ]; then \
              WHEEL_SHA256=dde8ef879ead2ec12bb19dab18cbf6afd3134583d00c3c6a76919065f4a59ebc ;; \
         *)   echo "[build] zipvoice: unsupported JP_VERSION=${JP_VERSION} (only 61/511 have a piper_phonemize wheel)" >&2; exit 1 ;; \
       esac && \
+      WHEEL_FILE="$(basename "${WHEEL}")" && \
       python3 -c "import sys, urllib.parse, urllib.request; \
 base, wheel, dest = sys.argv[1], sys.argv[2], sys.argv[3]; \
 url = base.replace('{file}', urllib.parse.quote(wheel, safe='/')) if '{file}' in base else base.rstrip('/') + '/' + urllib.parse.quote(wheel, safe='/'); \
 print('[build] zipvoice: downloading', url); \
 urllib.request.urlretrieve(url, dest)" \
-        "${ZIPVOICE_MODEL_BASE}" "${WHEEL}" /tmp/piper_phonemize.whl && \
+        "${ZIPVOICE_MODEL_BASE}" "${WHEEL}" "/tmp/${WHEEL_FILE}" && \
       python3 -c "import hashlib, sys; \
 size, sha = int(sys.argv[1]), sys.argv[2]; \
-data = open('/tmp/piper_phonemize.whl', 'rb').read(); \
+data = open(sys.argv[3], 'rb').read(); \
 actual = hashlib.sha256(data).hexdigest(); \
 print('[build] piper_phonemize wheel: %d bytes, sha256 %s' % (len(data), actual)); \
 assert len(data) == size and actual == sha, \
     'wheel mismatch (is the ModelScope upload complete?): expected %d/%s, got %d/%s' \
     % (size, sha, len(data), actual)" \
-        "${WHEEL_SIZE}" "${WHEEL_SHA256}" && \
-      pip3 install --no-cache-dir --no-deps /tmp/piper_phonemize.whl && \
+        "${WHEEL_SIZE}" "${WHEEL_SHA256}" "/tmp/${WHEEL_FILE}" && \
+      pip3 install --no-cache-dir --no-deps "/tmp/${WHEEL_FILE}" && \
       pip3 install --no-cache-dir -i "${PYPI_MIRROR}" \
         "numpy==${NUMPY_VERSION}" -r /tmp/zipvoice-requirements.txt && \
       python3 -c "import numpy, piper_phonemize, pypinyin, cn2an, inflect, num2words; \
 assert numpy.__version__ == '${NUMPY_VERSION}', numpy.__version__; \
 print('[build] zipvoice deps ok: piper_phonemize, pypinyin %s, cn2an %s, inflect %s, num2words %s' % (pypinyin.__version__, cn2an.__version__, inflect.__version__, num2words.__version__))"; \
-    fi && rm -f /tmp/piper_phonemize.whl /tmp/zipvoice-requirements.txt
+    fi && rm -f "/tmp/${WHEEL_FILE:-.none}" /tmp/zipvoice-requirements.txt
 
 # ── Application code ───────────────────────────────────────────────
 WORKDIR /work
