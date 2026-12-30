@@ -114,6 +114,7 @@ _ARCHIVE_FRONT_DOORS = [
     ("ensure_vits2_model", {"model_dir": "/models/vits2"}),
     ("ensure_thai_tts_model", {"model_dir": "/models/mms-th"}),
     ("ensure_kokoro_model", {"model_dir": "/models/kokoro-multi"}),
+    ("ensure_zipvoice_model", {"model_dir": "/models/zipvoice-multi"}),
 ]
 
 
@@ -181,6 +182,7 @@ def test_every_downloading_plugin_takes_a_status_sink():
     import plugins.soundevent as soundevent_plugin
     import plugins.tts as tts_plugin
     from plugins.face_proxy import FaceServiceProxy
+    from plugins.zipvoice import ZipVoiceAdapter
 
     builders = {
         "face._build_engine": face_plugin._build_engine,
@@ -191,6 +193,7 @@ def test_every_downloading_plugin_takes_a_status_sink():
         "tts.MatchaTTSAdapter": tts_plugin.MatchaTTSAdapter.__init__,
         "tts.MmsThaiTTSAdapter": tts_plugin.MmsThaiTTSAdapter.__init__,
         "tts.KokoroTTSAdapter": tts_plugin.KokoroTTSAdapter.__init__,
+        "zipvoice.ZipVoiceAdapter": ZipVoiceAdapter.__init__,
     }
     missing = [name for name, func in builders.items()
                if "on_status" not in inspect.signature(func).parameters]

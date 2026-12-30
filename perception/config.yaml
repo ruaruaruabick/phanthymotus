@@ -109,9 +109,9 @@ plugins:
 
   tts:
     enabled: true
-    engine: vits2-zh-en
+    engine: zipvoice-multi
     backend: trt
-    model_dir: /models/vits2
+    model_dir: /models/zipvoice-multi
     # vits2-zh-en and mms-th support 0 only. For kokoro-multi this is an index
     # *within* the selected language — 0 is that language's first voice — so the
     # voice moves with `language` and cannot end up mismatched with it. The global
@@ -145,7 +145,8 @@ plugins:
     japanese_worker: true
     japanese_worker_device: gpu
     # matcha-zh-en / mms-th / kokoro-multi only — vits2-zh-en runs on TensorRT and
-    # ignores this. Matcha is fp32, so both devices load the same weights and only
+    # ignores this; zipvoice-multi is GPU-only and ignores it as well. Matcha is
+    # fp32, so both devices load the same weights and only
     # the provider changes; gpu measured ~4.3x faster at num_threads=2.
     #
     # Left unset for kokoro-multi on purpose: it is the one engine whose two
@@ -169,6 +170,18 @@ plugins:
     # Only en-us / en-gb / zh have been listened to — sherpa-onnx documents English
     # and Chinese as this model's supported pair, so the rest are best-effort.
     language: en-us
+    # zipvoice-multi only: `zipvoice_language` (auto | zh | en | yue | mix) and
+    # `zipvoice_voicepack` (one of its six female labels) replace `language` and
+    # `speaker_id` for that engine, and changing either costs nothing — both are
+    # read per utterance. An explicit `[zh]` / `[en]` / `[yue]` / `[mix]` prefix
+    # in the text wins over `zipvoice_language`; `auto` picks `mix` when the text
+    # carries both Han and Latin, otherwise detects yue / zh / en. Example:
+    #
+    #   zipvoice_language: auto
+    #   zipvoice_voicepack: 台湾腔（悦文）-女声
+    #
+    # `device` above has no effect on zipvoice-multi (GPU-only, ONNX Runtime CUDA
+    # in the ort_worker child), and its default model dir is /models/zipvoice-multi.
 
   vop:
     enabled: true

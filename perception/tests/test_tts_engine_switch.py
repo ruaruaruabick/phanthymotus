@@ -398,8 +398,9 @@ def test_engines_are_named_after_the_model_not_the_runtime():
     visible.
     """
     assert set(tts.TTS_ENGINES) == {"vits2-zh-en", "matcha-zh-en", "mms-th",
-                                    "kokoro-multi", "phanthyvoice-multi", "phanthyvoice-zh-en"}
-    assert tts.DEFAULT_TTS_ENGINE == "vits2-zh-en"
+                                    "kokoro-multi", "phanthyvoice-multi", "phanthyvoice-zh-en",
+                                    "zipvoice-multi"}
+    assert tts.DEFAULT_TTS_ENGINE == "zipvoice-multi"
     for engine in tts.TTS_ENGINES:
         assert "_" not in engine, "asr_model uses hyphens; do not mix separators"
         assert "cn" not in engine.split("-"), "zh is the language code; cn is a country"
@@ -812,20 +813,23 @@ def test_no_implementation_declares_its_own_engine_name():
         "the engine name belongs to plugins/tts.py's facade, not to an engine")
 
 
-def test_the_default_engine_is_vits2_zh_en():
-    """The ZH/EN TensorRT engine is the default everywhere it is declared."""
+def test_the_default_engine_is_zipvoice_multi():
+    """ZipVoice is the default everywhere it is declared."""
     import pathlib
 
     import yaml
 
-    assert tts.DEFAULT_TTS_ENGINE == "vits2-zh-en"
+    assert tts.DEFAULT_TTS_ENGINE == "zipvoice-multi"
     props = tts.TOOLS[0]["configSchema"]["properties"]
-    assert props["tts_engine"]["default"] == "vits2-zh-en"
+    assert props["tts_engine"]["default"] == "zipvoice-multi"
     config = yaml.safe_load(
         (pathlib.Path(__file__).resolve().parents[1] / "config.yaml").read_text())
     # config.yaml and the schema must agree, or the card shows one default while
     # the process boots another.
-    assert config["plugins"]["tts"]["engine"] == "vits2-zh-en"
+    assert config["plugins"]["tts"]["engine"] == "zipvoice-multi"
+    # The configured model_dir belongs to the declared engine; leaving /models/vits2
+    # here would make zipvoice download into the VITS2 directory.
+    assert config["plugins"]["tts"]["model_dir"] == tts.ENGINE_MODEL_DIRS["zipvoice-multi"]
 
 
 # ── instances survive a switch, on their own topics ─────────────────────────

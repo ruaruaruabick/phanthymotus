@@ -708,12 +708,13 @@ and `mms-th` both run on sherpa-onnx, so `sherpa_onnx` identified neither.
 
 | `tts_engine` | model | languages | runtime | model dir |
 |---|---|---|---|---|
-| `vits2-zh-en` (default) | VITS2 16 kHz | 中 / 英, code-switching | TensorRT | `/models/vits2` |
+| `vits2-zh-en` | VITS2 16 kHz | 中 /  英, code-switching | TensorRT | `/models/vits2` |
 | `matcha-zh-en` | matcha-icefall-zh-en + vocos | 中 / 英 | ONNX Runtime | `/models/sherpa-onnx/tts` |
 | `mms-th` | MMS-TTS-THAI-MALE-NARRATOR | ไทย only | ONNX Runtime | `/models/mms-th` |
 | `kokoro-multi` | Kokoro-82M v1.0 | 英 / 中 / 日 / 西 / 法 / 意 / 葡 / 印地, code-switching | ONNX Runtime | `/models/kokoro-multi/<device>` |
 | `phanthyvoice-multi` | Kokoro-82M fine-tune, 6 G1 voicepacks | 中 / 英 / 日 / 俄 / 德 / 法 / 西 / 泰, code-switching | TensorRT, GPU | `/models/phanthyvoice-multi/<jp>` |
 | `phanthyvoice-zh-en` | Kokoro-82M fine-tune, 6 female voicepacks | 中 / 英, code-switching | TensorRT, GPU | `/models/phanthyvoice-zh-en/<jp>` |
+| `zipvoice-multi` (default) | ZipVoice 微调 exp0 epoch-77，6 女声 | 中 / 英 / 粤 / 中英混合 | ONNX Runtime CUDA（ort_worker 子进程），GPU | `/models/zipvoice-multi` |
 
 `vits2_trt` and `sherpa_onnx` still resolve, via `ENGINE_ALIASES` in
 `plugins/tts.py`, and underscores fold to hyphens first so `vits2_zh_en` works too.
@@ -1005,6 +1006,99 @@ TTS plugin cannot turn it into a card in `state: error`; it takes ASR, VOP and O
 down with it. Same hazard `_validate_thai_manifest` exists for. It also refuses a
 `model_version` of 1 (v0.19 ignores `lang`, so the dropdown would be visibly present
 and silently inert) and any `sample_rate` other than 24000.
+
+### `zipvoice-multi`, ZipVoice on ONNX Runtime CUDA (GPU-only)
+
+A fine-tune of [k2-fsa/ZipVoice](https://github.com/k2-fsa/ZipVoice) (Apache-2.0)
+— **exp0, epoch-77** of the 367-hour set — exported to three fp32 ONNX graphs
+(opset 16, 24 kHz): `text_encoder`, `fm_decoder` and `vocos`. Six female
+voicepacks, each with a prompt npz per language (`zh` / `en` / `yue` / `mix`),
+chosen by the same card labels as `phanthyvoice-zh-en`. It is 24 kHz like
+Kokoro, so the adapter resamples with
+`utils/resample.py::downsample_24k_to_16k` and nothing downstream learns a
+second rate.
+
+**GPU-only, in the ORT worker.** All three sessions are built by
+`plugins/zipvoice_service.py` inside the `ort_worker` child (same reason as
+Kokoro's standalone-ORT path: a second ONNX Runtime in the parent collides with
+sherpa's through the provider bridge). `device` is not accepted and
+`config.yaml`'s `device: cpu` has no effect on this engine; construction raises
+unless `providers[0] == "CUDAExecutionProvider"` — there is no CPU or int8
+fallback. Because `OrtWorker._lock` and the child's single-threaded command loop
+serialise every tenant, one whole-sentence synthesis holds the lock for roughly
+1–4 s on robot 16 and face/Kokoro calls queue behind it.
+
+**Source and archive.** One archive, `zipvoice-multi-fp32-v2.tar.gz`, on
+ModelScope `ruabick/zipvoice` (default base
+`https://modelscope.cn/models/ruabick/zipvoice/resolve/master`; override with
+`ZIPVOICE_MODEL_BASE_URL`, `{file}` templates supported), pinned by size
+(511,070,019 B) and SHA256
+(`8976497a102ef1b54875a03d7d5a92e73c806e2dee780393f78804efadaad167`) in
+`ZIPVOICE_MODEL_ARCHIVE` (`utils/model_downloader.py`); v1 stays on the repo
+for rollback. Both JetPack lines
+share it: plain fp32 ONNX is not tied to a TensorRT plan or a Python ABI — the
+only per-line piece is the `piper_phonemize` wheel beside it in the same repo
+(`wheels/`), installed by `Dockerfile.jetson` per line (jp5.11 cp38 / jp6.1
+cp310). The archive carries the three graphs, 24 voicepack npz files (6 voices
+× 4 languages), `voicepacks.json`, `tokens.txt`, `model.json` and
+`manifest.json` — no frontend, no wheels. The Python deps are one Dockerfile
+layer (`requirements.zipvoice.txt`) plus that wheel; `ENABLE_ZIPVOICE=0` omits
+both.
+
+**Prompts.** Every voicepack prompt is ≤ 5.0 s. Since v2 the prompts come
+from the training pool (`train.jsonl`, via `prompts.json` → `make_voicepacks.py`),
+filtered to 3.0–4.8 s of source audio so that `remove_silence` (which appends
+at most 0.2 s of trailing silence) keeps the stored `prompt_duration` ≤ 5.0 s
+(measured 3.21–4.89 s, 301–458 frames; v1 had 17/24 above 5 s, up to 6.76 s /
+634 frames). Within each speaker × language cell the candidate with the highest
+CAM++ cosine similarity to that speaker's training centroid is selected (ties:
+shorter duration, then id), excluding `01yuewen::yuewen_008117`. The eval TSVs
+(`screen` / `final` / `codeswitch` + `extra_tn_codeswitch`) were re-synced to
+the same prompts — targets unchanged — so SIM values on them are not directly
+comparable across v1/v2, while CER is unaffected.
+
+**Language and voicepack.** `zipvoice_language` is `auto` / `zh` / `en` / `yue`
+/ `mix`; `zipvoice_voicepack` is one of the six female labels (the same six as
+`phanthyvoice-zh-en`). `speaker_id` is ignored. Both are read per utterance and
+change nothing resident. Resolution order per utterance:
+
+1. an explicit `[zh]` / `[en]` / `[yue]` / `[mix]` prefix in the text wins;
+2. otherwise the configured `zipvoice_language` (when not `auto`);
+3. `auto` picks `mix` when the text contains both Han characters and Latin
+   letters, otherwise `plugins.zipvoice_frontend.frontend_tn.detect_language`
+   (`yue` / `zh` / `en`; it never returns `mix`).
+
+The resolved language selects the voicepack stem (`<slug>_<lang>`), so the
+prompt and the tokenizer's language always agree. `speed` is 0.5–2.0.
+
+**Whole-sentence, `num_step=8`, non-streaming.** `synthesize_stream` inherits
+the base class's single-chunk implementation: the sentence is generated in the
+child and returned as one 24 kHz array, so first sound waits for the whole
+sentence. `num_step=8` (Euler steps) matches the 16-step evaluation within
+CER/CAM on the smoke set. The frontend (`plugins/zipvoice_frontend/`) is
+vendored from the release — `piper_phonemize`, pypinyin, cn2an, inflect,
+num2words, Cantonese G2P data and `tokens.txt` — with a build-time self-check
+(`python3 -m plugins.zipvoice_frontend`).
+
+**Measured** (single instance, CUDA EP fp32, threads=4, num_step=8, 12 smoke
+cases, ~60 s of audio):
+
+| box | ORT | overall RTF | first chunk (mean / max) | peak RSS |
+|---|---|---|---|---|
+| robot 16 (JP6.2, Orin NX), v2 prompts | 1.24.0 | **0.52** | 2.61 s / 4.30 s (repeat 2.59 s / 3.78 s) | ~0.98 GB |
+| robot 16 (JP6.2, Orin NX), v1 prompts, release harness | 1.24.0 | 0.59 | 3.02 s / 4.03 s | ~1.0 GB |
+| robot 16 (JP6.2, Orin NX), v1 prompts, perception e2e | 1.24.0 | 0.57 | 2.92 s / 3.70 s | ~0.97 GB |
+| robot 14 (JP5.1.1, Orin NX) | 1.15.1 | 2.20 | — | 3.3 GB |
+
+v2 rows are `test_results/jetson02_prompt5s_e2e`: the first run installed the
+archive fresh (`--fresh`) and its 4.30 s max was one outlier
+(`final_03yuanqi_yue_00`); an immediate warm repeat on the same box gave
+3.78 s max and 0.518 overall RTF.
+
+Concurrency on the shared 8 GB Orin: N=2 completes (each worker slowed to
+~1.2 RTF) but N=3 is OOM-killed, so **N=2 is the upper bound**; perception
+keeps one resident ZipVoice instance anyway, and switching engine or stopping
+the card drops the worker service.
 
 ### `ja`: why it is hard, and how far this gets
 
@@ -1358,8 +1452,8 @@ counts on Orin 6:
 `ConvertChineseToTokenIDs` reads `lexicon-zh.txt`, whose entries are already misaki
 phonemes (`七 ʨ ʰ i →`), and never touches espeak — so there is no bug here to fix.
 What remains is that Kokoro is one 82 M model covering nine languages, while
-`vits2-zh-en` is a **purpose-trained 16 kHz Chinese voice** and is already the default
-engine. Prefer it for Chinese; `kokoro-multi` exists for English.
+`vits2-zh-en` is a **purpose-trained 16 kHz Chinese voice** (the default before
+`zipvoice-multi` was added). Prefer it for Chinese; `kokoro-multi` exists for English.
 
 ### `mms-th`, and why it cannot be handed raw text
 

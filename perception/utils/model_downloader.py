@@ -1384,6 +1384,47 @@ def ensure_kokoro_model(model_dir: str, device: str = "gpu",
     return target
 
 
+# ── ZipVoice TTS (zipvoice-multi, 24 kHz, fp32 ONNX; GPU-only) ────────────────
+# Fine-tuned checkpoint exp0 epoch-77 (zipvoice_367, fine-tuned from the
+# k2-fsa/ZipVoice base, Apache-2.0; the fine-tuned weights follow the same
+# terms), exported to three fp32 ONNX graphs (opset 16) and repacked for
+# ModelScope as ruabick/zipvoice. One archive for both JetPack lines: plain
+# ONNX Runtime CUDA, so nothing in it is tied to a TensorRT plan or a Python
+# ABI — the piper_phonemize wheel the frontend needs is the only per-line
+# piece and lives beside the archive in the same repo (wheels/).
+#
+# Pinned from the copy downloaded back out of ModelScope (the same rule as
+# THAI_TTS_ARCHIVE / KOKORO: hash the download, not the source). v2 replaces
+# all 24 voicepack prompts with train.jsonl clips whose stored prompt_duration
+# is <= 5.0 s (3-4.8 s source + up to 0.2 s trailing silence); v1 stays in the
+# repo for rollback but is no longer fetched.
+ZIPVOICE_MODELSCOPE_REPO = "ruabick/zipvoice"
+ZIPVOICE_MODEL_BASE = os.environ.get(
+    "ZIPVOICE_MODEL_BASE_URL",
+    f"https://modelscope.cn/models/{ZIPVOICE_MODELSCOPE_REPO}/resolve/master",
+)
+ZIPVOICE_MODEL_ARCHIVE = {
+    "archive": "zipvoice-multi-fp32-v2.tar.gz",
+    "size": 511070019,
+    "sha256": "8976497a102ef1b54875a03d7d5a92e73c806e2dee780393f78804efadaad167",
+}
+
+
+def ensure_zipvoice_model(model_dir: str, progress_cb=None,
+                          stage_cb=None) -> str:
+    """Ensure the ZipVoice release is installed; return the release directory."""
+    model_dir = require_models_subpath(model_dir)
+    ensure_verified_archive(
+        "zipvoice-multi/v2",
+        model_dir,
+        _source_url(ZIPVOICE_MODEL_BASE, ZIPVOICE_MODEL_ARCHIVE["archive"]),
+        ZIPVOICE_MODEL_ARCHIVE,
+        progress_cb=progress_cb,
+        stage_cb=stage_cb,
+    )
+    return model_dir
+
+
 # ── Vision engines (vop detection, visual_depth monocular depth) ────────────
 #
 # Both plugins run a prebuilt TensorRT engine, so these follow OCR's shape:

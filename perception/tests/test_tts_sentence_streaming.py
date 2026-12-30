@@ -76,3 +76,43 @@ def test_pcm_conversion_matches_the_previous_per_sample_packing():
     samples = [-1.5, -1.0, -0.5, 0.0, 0.25, 0.999, 1.0, 2.0]
     old = struct.pack(f'<{len(samples)}h', *[int(max(-32768, min(32767, s * 32767))) for s in samples])
     assert tts._float_to_pcm16(samples) == old
+
+
+# ── first-sentence split for whole-utterance engines (ZipVoice) ──────────────
+
+def test_split_first_sentence_once_breaks_at_a_late_enough_pause():
+    assert tts._split_first_sentence_once("今天天气很好，我们一起去公园散步吧。") == [
+        "今天天气很好，", "我们一起去公园散步吧。"]
+    # The first comma leaves only 3 chars on the head; take the next one.
+    assert tts._split_first_sentence_once("你好，今天天气很好，我们一起去公园散步吧。") == [
+        "你好，今天天气很好，", "我们一起去公园散步吧。"]
+
+
+def test_split_first_sentence_once_keeps_short_or_unbreakable_sentences():
+    assert tts._split_first_sentence_once("你好，世界。") == ["你好，世界。"]
+    assert tts._split_first_sentence_once("好的。") == ["好的。"]
+
+
+def test_split_first_sentence_once_does_not_break_numbers():
+    assert tts._split_first_sentence_once("Total is 1,000 items, please check.") == [
+        "Total is 1,000 items,", " please check."]
+
+
+def test_split_text_without_opt_in_merges_the_first_sentence_as_before():
+    text = "好的。今天天气很好，我们一起去公园散步吧。"
+    assert tts._TTSNode._split_text(text) == [text]
+
+
+def test_split_text_with_first_sentence_opt_in_emits_head_alone():
+    text = "好的。今天天气很好，我们一起去公园散步吧。"
+    assert tts._TTSNode._split_text(text, split_first_sentence=True) == [
+        "好的。", "今天天气很好，我们一起去公园散步吧。"]
+    text = "今天天气很好，我们一起去公园散步吧。"
+    assert tts._TTSNode._split_text(text, split_first_sentence=True) == [
+        "今天天气很好，", "我们一起去公园散步吧。"]
+
+
+def test_only_zipvoice_adapter_opts_into_the_first_sentence_split():
+    from plugins.zipvoice import ZipVoiceAdapter
+    assert tts.TTSAdapter.split_first_sentence is False
+    assert ZipVoiceAdapter.split_first_sentence is True

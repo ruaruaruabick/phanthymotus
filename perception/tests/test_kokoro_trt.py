@@ -51,7 +51,7 @@ def test_each_engine_shows_only_its_own_languages_and_voicepacks():
             "a switch would drop the selection"
     assert props["phanthyvoice_language"]["enum"] == ["auto", "zh", "en"]
     # A voicepack is the voice; a second voice selector on the card would only conflict.
-    assert props["speaker_id"]["x-hide-when"] == {"tts_engine": TRT_ENGINES}
+    assert props["speaker_id"]["x-hide-when"] == {"tts_engine": list(tts._PREFIXED_ENGINES)}
     assert "phanthyvoice-multi" not in props["device"]["x-show-when"]["tts_engine"]
 
 

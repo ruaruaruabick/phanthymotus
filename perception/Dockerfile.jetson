@@ -605,6 +605,62 @@ import misaki.en, misaki.espeak, misaki.cutlet, misaki.tone_sandhi, langid, spac
 print('[build] kokoro-trt frontend ok')"; \
     fi && rm -f /tmp/kokoro-trt-requirements.txt
 
+# ── ZipVoice TTS frontend (zipvoice-multi, GPU-only) ──────────────────────────
+# Text-side deps plus piper_phonemize, the one compiled piece. The wheels are
+# not on PyPI for aarch64 here: piper_phonemize 1.5.9 is published under the
+# ModelScope repo ruabick/zipvoice (wheels/), pinned by size and SHA256, and
+# chosen per JetPack line (jp5.11 cp38 / jp6.1 cp310 — a Python ABI match, so
+# one wheel cannot serve both). The three fp32 ONNX graphs (24 kHz) are not in
+# the image; utils/model_downloader.py::ensure_zipvoice_model fetches the one
+# archive both lines share on first use. GPU-only: the service runs on ONNX
+# Runtime's CUDA provider inside the ort_worker child.
+#
+# pypinyin/cn2an/inflect/num2words match the VITS2/Kokoro frontend pins so a
+# dependency bump cannot drift here alone. numpy is restated on the pip command
+# line and asserted afterwards for the same reason the Kokoro layer does it.
+#
+# Same ARG placement as the Thai/Japanese/Kokoro layers above (cache: an ARG up
+# top would invalidate the whole ~16 GB image for a 9 MB wheel). ENABLE_ZIPVOICE=0
+# omits the layer. A download or hash mismatch fails the build with the
+# expected/actual pair: this step depends on the ModelScope files having been
+# uploaded first.
+ARG ENABLE_ZIPVOICE=1
+ARG ZIPVOICE_MODEL_BASE=https://modelscope.cn/models/ruabick/zipvoice/resolve/master
+COPY perception/plugins/requirements.zipvoice.txt /tmp/zipvoice-requirements.txt
+RUN if [ "${ENABLE_ZIPVOICE}" = "1" ]; then \
+      . /etc/jetpack.env && \
+      case "${JP_VERSION}" in \
+        511) WHEEL="wheels/piper_phonemize-1.5.9-cp38-cp38-manylinux_2_17_aarch64.manylinux2014_aarch64.whl"; \
+             WHEEL_SIZE=9701416; \
+             WHEEL_SHA256=6d2c8e6c3a01c2457519e67b6fb0734a154747086885c30444a5301df2afbbae ;; \
+        61)  WHEEL="wheels/piper_phonemize-1.5.9-cp310-cp310-manylinux2014_aarch64.manylinux_2_17_aarch64.whl"; \
+             WHEEL_SIZE=9701498; \
+             WHEEL_SHA256=dde8ef879ead2ec12bb19dab18cbf6afd3134583d00c3c6a76919065f4a59ebc ;; \
+        *)   echo "[build] zipvoice: unsupported JP_VERSION=${JP_VERSION} (only 61/511 have a piper_phonemize wheel)" >&2; exit 1 ;; \
+      esac && \
+      python3 -c "import sys, urllib.parse, urllib.request; \
+base, wheel, dest = sys.argv[1], sys.argv[2], sys.argv[3]; \
+url = base.replace('{file}', urllib.parse.quote(wheel, safe='/')) if '{file}' in base else base.rstrip('/') + '/' + urllib.parse.quote(wheel, safe='/'); \
+print('[build] zipvoice: downloading', url); \
+urllib.request.urlretrieve(url, dest)" \
+        "${ZIPVOICE_MODEL_BASE}" "${WHEEL}" /tmp/piper_phonemize.whl && \
+      python3 -c "import hashlib, sys; \
+size, sha = int(sys.argv[1]), sys.argv[2]; \
+data = open('/tmp/piper_phonemize.whl', 'rb').read(); \
+actual = hashlib.sha256(data).hexdigest(); \
+print('[build] piper_phonemize wheel: %d bytes, sha256 %s' % (len(data), actual)); \
+assert len(data) == size and actual == sha, \
+    'wheel mismatch (is the ModelScope upload complete?): expected %d/%s, got %d/%s' \
+    % (size, sha, len(data), actual)" \
+        "${WHEEL_SIZE}" "${WHEEL_SHA256}" && \
+      pip3 install --no-cache-dir --no-deps /tmp/piper_phonemize.whl && \
+      pip3 install --no-cache-dir -i "${PYPI_MIRROR}" \
+        "numpy==${NUMPY_VERSION}" -r /tmp/zipvoice-requirements.txt && \
+      python3 -c "import numpy, piper_phonemize, pypinyin, cn2an, inflect, num2words; \
+assert numpy.__version__ == '${NUMPY_VERSION}', numpy.__version__; \
+print('[build] zipvoice deps ok: piper_phonemize, pypinyin %s, cn2an %s, inflect %s, num2words %s' % (pypinyin.__version__, cn2an.__version__, inflect.__version__, num2words.__version__))"; \
+    fi && rm -f /tmp/piper_phonemize.whl /tmp/zipvoice-requirements.txt
+
 # ── Application code ───────────────────────────────────────────────
 WORKDIR /work
 COPY perception/main.py    /work/main.py
@@ -631,6 +687,15 @@ COPY perception/deploy/    /deploy/
 # Cheap — no model, no ROS, no sherpa-onnx.
 RUN if [ "${ENABLE_THAI_TTS}" = "1" ]; then \
       cd /work && python3 -m plugins.thai_frontend; \
+    fi
+
+# ── ZipVoice frontend self-check, on the real interpreter ─────────────────────
+# Same idea as the Thai check above: plugins/zipvoice_frontend/__main__.py builds
+# the tokenizer from the vendored tokens.txt and tokenizes one utterance per
+# language, asserting the ids stay inside the model's table. Cheap — no ONNX,
+# no ROS.
+RUN if [ "${ENABLE_ZIPVOICE}" = "1" ]; then \
+      cd /work && python3 -m plugins.zipvoice_frontend; \
     fi
 
 # ── zxing-cpp (barcode / QR decoding for plugins/barcode.py) ─────

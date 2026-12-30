@@ -55,6 +55,25 @@ KOKORO_TRT_ENGINES = {
     },
 }
 
+# The ZipVoice engine (plugins/zipvoice.py), GPU-only on ONNX Runtime's CUDA
+# provider inside the ort_worker child. Same card shape as the Kokoro TensorRT
+# engines above: its own <prefix>_language and <prefix>_voicepack dropdowns,
+# and the same six female voicepack labels as phanthyvoice-zh-en (their voice
+# packs, however, are per-language prompt npz files selected by <slug>_<lang>).
+ZIPVOICE_ENGINES = {
+    "zipvoice-multi": {
+        "prefix": "zipvoice",
+        "languages": ("zh", "en", "yue", "mix"),
+        "voicepacks": {
+            "台湾腔（悦文）-女声": "01yuewen", "知性从容-女声": "02zhushou",
+            "明朗元气-女声": "03yuanqi", "温暖柔和-女声": "04nuantang",
+            "优雅知性-女声": "05zhilan", "清晰干练-女声": "06qingyan",
+        },
+    },
+}
+# Every engine whose card fields are prefixed (<prefix>_language / _voicepack).
+_PREFIXED_ENGINES = {**KOKORO_TRT_ENGINES, **ZIPVOICE_ENGINES}
+
 SAMPLE_RATE = 16000
 CHUNK_BYTES = 3200  # 100ms @ 16kHz 16-bit mono
 PCM_FRAME_S = CHUNK_BYTES / (SAMPLE_RATE * 2)  # 0.1s of audio per frame
@@ -264,13 +283,15 @@ TOOLS = [
                 # without rebuilding the image. Mirrors asr_model in asr.py.
                 "tts_engine": {"type": "string",
                                "enum": ["vits2-zh-en", "matcha-zh-en", "mms-th",
-                                        "kokoro-multi", "phanthyvoice-multi", "phanthyvoice-zh-en"],
+                                        "kokoro-multi", "phanthyvoice-multi", "phanthyvoice-zh-en",
+                                        "zipvoice-multi"],
                                "description": "TTS engine, named <model>-<languages> to match "
                                               "asr_model (vits2-zh-en = VITS2 on TensorRT, "
                                               "matcha-zh-en = Matcha-icefall, "
                                               "mms-th = MMS Thai, "
-                                              "kokoro-multi = Kokoro-82M v1.0, phanthyvoice-multi / phanthyvoice-zh-en = fine-tuned Kokoro-82M on TensorRT, GPU only)",
-                               "default": "vits2-zh-en", "scope": "shared"},
+                                              "kokoro-multi = Kokoro-82M v1.0, phanthyvoice-multi / phanthyvoice-zh-en = fine-tuned Kokoro-82M on TensorRT, GPU only, "
+                                              "zipvoice-multi = fine-tuned ZipVoice-367 on ONNX Runtime CUDA, GPU only)",
+                               "default": "zipvoice-multi", "scope": "shared"},
                 # matcha-zh-en, mms-th and kokoro-multi only — vits2-zh-en is a
                 # TensorRT engine and never touches ONNX Runtime, so this field does
                 # nothing for it. Matcha's weights are fp32, so both devices load the
@@ -312,12 +333,13 @@ TOOLS = [
                                    "voice for the non-Chinese parts of the text",
                     "default": "en-us", "scope": "shared",
                     "x-show-when": {"tts_engine": ["kokoro-multi"]}},
-                # The TensorRT Kokoro engines (plugins/kokoro_trt.py): each engine its
-                # own language and voicepack dropdowns, listing only what that model
-                # has. `auto` decides per utterance. Both are a setting on the
-                # resident model, so changing either reloads nothing.
+                # The TensorRT Kokoro and ZipVoice engines (plugins/kokoro_trt.py,
+                # plugins/zipvoice.py): each engine its own language and voicepack
+                # dropdowns, listing only what that model has. `auto` decides per
+                # utterance. Both are a setting on the resident model, so changing
+                # either reloads nothing.
                 **{key: value
-                   for engine, spec in KOKORO_TRT_ENGINES.items()
+                   for engine, spec in _PREFIXED_ENGINES.items()
                    for key, value in (
                        (f"{spec['prefix']}_language", {
                            "title": "Pronunciation language", "type": "string",
@@ -339,8 +361,8 @@ TOOLS = [
                     "default": False, "scope": "shared",
                     "x-show-when": {"tts_engine": "mms-th"}},
                 "speaker_id": {"type": "integer", "description": "Speaker ID (vits2-zh-en and mms-th support 0 only; for kokoro-multi it is an index within the selected language — 0 is that language's first voice, and the voice moves with tts_language)", "default": 0, "scope": "shared",
-                               # The TensorRT Kokoro engines pick a voice by voicepack.
-                               "x-hide-when": {"tts_engine": list(KOKORO_TRT_ENGINES)}},
+                               # The TensorRT Kokoro and ZipVoice engines pick a voice by voicepack.
+                               "x-hide-when": {"tts_engine": list(_PREFIXED_ENGINES)}},
                 "speed":      {"type": "number", "description": "Speech speed (1.0 = normal)", "default": 1.0, "scope": "shared"},
             },
             "required": []
@@ -404,6 +426,14 @@ class TTSAdapter(ABC):
     # an empty string and every Thai start failed with "TTS dry-run produced no
     # audio". Keep it to one syllable — it is synthesized on every start.
     dry_run_text = "."
+
+    # True for engines whose synthesize_stream() waits for the whole text
+    # (ZipVoice): _TTSNode then emits the first sentence on its own — split once
+    # at a pause mark — so the first audio no longer waits for the whole
+    # utterance. Streaming engines (Matcha / VITS2 / Kokoro) leave this off:
+    # they already yield sentence audio as it lands and would only gain an
+    # extra call and audible seam per split.
+    split_first_sentence = False
 
     @abstractmethod
     def synthesize(self, text: str) -> bytes: ...
@@ -1443,6 +1473,18 @@ def _build_tts_adapter(cfg: dict, on_status=None) -> TTSAdapter:
             phrase_spacing=bool(cfg.get('thai_phrase_spacing', False)),
             on_status=on_status,
         )
+    if engine in ZIPVOICE_ENGINES:
+        from plugins.zipvoice import ZipVoiceAdapter
+        from utils.model_downloader import ensure_zipvoice_model
+        from utils.model_progress import fetch_status
+        progress_cb, stage_cb = fetch_status(on_status, engine)
+        spec = ZIPVOICE_ENGINES[engine]
+        release = ensure_zipvoice_model(model_dir, progress_cb, stage_cb)
+        return ZipVoiceAdapter(
+            release, speed=speed,
+            language=cfg.get(f"{spec['prefix']}_language") or 'auto',
+            voicepack=cfg.get(f"{spec['prefix']}_voicepack"),
+            labels=spec["voicepacks"], on_status=on_status)
     if engine in KOKORO_TRT_ENGINES:
         from plugins.kokoro_trt import KokoroTRTAdapter
         from utils.model_downloader import ensure_kokoro_trt_lexicon, ensure_kokoro_trt_model
@@ -1477,6 +1519,38 @@ def _build_tts_adapter(cfg: dict, on_status=None) -> TTSAdapter:
 
 
 # ── ROS2 Node ─────────────────────────────────────────────────────────────────
+
+# 首句细切：仅对整段非流式的引擎（ZipVoice，见 TTSAdapter.split_first_sentence）
+# 启用。首句在首个合适停顿标点处最多切一次，head 至少保留 _FIRST_SPLIT_MIN_HEAD
+# 个字符，避免首块过短、播完尾块还没合成完造成明显空档；tail 也至少留
+# _FIRST_SPLIT_MIN_TAIL 个字符且不能只有空白。半角 , ; : 夹在数字之间时跳过，
+# 防止把 1,000 / 3:30 切开。
+_FIRST_SENTENCE_PAUSES = "，、：,:;"
+_FIRST_SPLIT_MIN_HEAD = 6
+_FIRST_SPLIT_MIN_TAIL = 4
+
+
+def _split_first_sentence_once(sentence: str) -> list:
+    """在首句的第一个合适停顿标点处切一次，返回 [head, tail] 或 [sentence]。"""
+    if not sentence:
+        return [sentence]
+    for i, ch in enumerate(sentence):
+        if ch not in _FIRST_SENTENCE_PAUSES:
+            continue
+        if (ch in ",;:" and 0 < i < len(sentence) - 1
+                and sentence[i - 1].isdigit() and sentence[i + 1].isdigit()):
+            continue
+        head_len = i + 1
+        if head_len < _FIRST_SPLIT_MIN_HEAD:
+            continue
+        if len(sentence) - head_len < _FIRST_SPLIT_MIN_TAIL:
+            break
+        tail = sentence[head_len:]
+        if not tail.strip():
+            break
+        return [sentence[:head_len], tail]
+    return [sentence]
+
 
 class _TTSNode(Node):
     def __init__(self, input_topic: Optional[str], adapter: Optional[TTSAdapter], node_suffix: str = ''):
@@ -1587,15 +1661,25 @@ class _TTSNode(Node):
         self._text_queue.put((text, trace_id, action_id, self._current_gen()))
 
     @staticmethod
-    def _split_text(text: str, max_chars: int = 280) -> list:
-        """按标点分段，每段不超过 max_chars 字。"""
+    def _split_text(text: str, max_chars: int = 280,
+                    split_first_sentence: bool = False) -> list:
+        """按标点分段，每段不超过 max_chars 字。
+
+        split_first_sentence=True 时首句单独成段（并在首个合适停顿标点处至多再
+        切一次），不再与后续句子合并；供整段非流式引擎降低首帧延迟。
+        """
         import re as _re
-        sentences = _re.split(r'(?<=[。！？；\n])', text)
+        sentences = [s for s in _re.split(r'(?<=[。！？；\n])', text) if s]
+        first_parts = []
+        if (split_first_sentence and sentences
+                and sentences[0].strip()):
+            first_parts = _split_first_sentence_once(sentences.pop(0))
         segments = []
+        if first_parts:
+            segments.append(first_parts[0])
+            sentences = first_parts[1:] + sentences
         current = ""
         for sent in sentences:
-            if not sent:
-                continue
             if len(current) + len(sent) > max_chars and current:
                 segments.append(current)
                 current = sent
@@ -1704,10 +1788,15 @@ class _TTSNode(Node):
 
                 # 分段：超过 280 字按标点切分，避免超长合成导致延迟或失败。分段是
                 # 合成的实现细节 —— pacing/prebuffer/EOF 都跨段延续，下游看到的
-                # 仍然是一句完整的话。
-                segments = self._split_text(text, max_chars=280)
+                # 仍然是一句完整的话。整段非流式引擎（ZipVoice）再把首句单独成段
+                # 并至多细切一次，让首帧不必等整段合成完。
+                split_first = bool(getattr(self._adapter, "split_first_sentence", False))
+                segments = self._split_text(
+                    text, max_chars=280, split_first_sentence=split_first)
+                log.info(f"[tts] input text ({len(text)} chars): {text!r}")
                 if len(segments) > 1:
                     log.info(f"[tts] split {len(text)} chars into {len(segments)} segments")
+                log.info(f"[tts] segments after split: {segments!r}")
 
                 # Synthesis runs on its own thread. This adapter's
                 # synthesize_stream calls generate() once per segment and blocks
@@ -2180,12 +2269,12 @@ class SherpaOnnxTTSPlugin:
             # dashboard would differ from a stored `1.0` and defeat the check.
             incoming = _session_keys(cfg)
             speed = float(cfg['speed']) if 'speed' in cfg else None
-            # The TensorRT Kokoro engines have their own language and voicepack
-            # fields (see the configSchema); both apply without a reload.
-            trt = KOKORO_TRT_ENGINES.get(str(self._cfg.get('engine', '')).lower())
-            language_key = f"{trt['prefix']}_language" if trt else 'tts_language'
+            # The TensorRT Kokoro and ZipVoice engines have their own language and
+            # voicepack fields (see the configSchema); both apply without a reload.
+            spec = _PREFIXED_ENGINES.get(str(self._cfg.get('engine', '')).lower())
+            language_key = f"{spec['prefix']}_language" if spec else 'tts_language'
             language = str(cfg[language_key]) if cfg.get(language_key) else None
-            voicepack_key = f"{trt['prefix']}_voicepack" if trt else None
+            voicepack_key = f"{spec['prefix']}_voicepack" if spec else None
             voicepack = str(cfg[voicepack_key]) if cfg.get(voicepack_key) else None
 
             needs_rebuild = any(self._cfg.get(key) != value
@@ -2263,7 +2352,7 @@ class SherpaOnnxTTSPlugin:
         return self._adapter.synthesize(text)
 
 
-DEFAULT_TTS_ENGINE = "vits2-zh-en"
+DEFAULT_TTS_ENGINE = "zipvoice-multi"
 # `<model>-<languages>`, the shape `asr_model` in plugins/asr.py already uses
 # (x-asr-zh-en, parakeet-en, sensevoice-small). Two reasons to match it rather
 # than invent a second convention: the dashboard renders the raw enum string, so
@@ -2272,7 +2361,8 @@ DEFAULT_TTS_ENGINE = "vits2-zh-en"
 # `matcha` and `mms-th` both run on sherpa-onnx.
 #
 # Language codes, not country codes: `zh`, not `cn`.
-TTS_ENGINES = ("vits2-zh-en", "matcha-zh-en", "mms-th", "kokoro-multi", *KOKORO_TRT_ENGINES)
+TTS_ENGINES = ("vits2-zh-en", "matcha-zh-en", "mms-th", "kokoro-multi", *KOKORO_TRT_ENGINES,
+              *ZIPVOICE_ENGINES)
 # What each engine can speak, in the codes the rest of this file uses. Answered
 # by action=support_language straight from the facade: it is a property of the
 # engine, not of a loaded model, so it works while an engine is still loading.
@@ -2284,6 +2374,7 @@ ENGINE_LANGUAGES = {
     "mms-th": ("th",),
     "kokoro-multi": KokoroTTSAdapter.LANGUAGES,
     **{engine: spec["languages"] for engine, spec in KOKORO_TRT_ENGINES.items()},
+    **{engine: spec["languages"] for engine, spec in ZIPVOICE_ENGINES.items()},
 }
 # Older spellings, still accepted. `vits2_trt` and `sherpa_onnx` are not
 # decoration: both are already persisted in ConfigDB rows and in config.yaml on
@@ -2317,6 +2408,8 @@ ENGINE_MODEL_DIRS = {
     # The archive for the running TensorRT lands in `<dir>/jp61` or `<dir>/jp511`.
     "phanthyvoice-multi": "/models/phanthyvoice-multi",
     "phanthyvoice-zh-en": "/models/phanthyvoice-zh-en",
+    # Plain fp32 ONNX, so both JetPack lines share one release tree.
+    "zipvoice-multi": "/models/zipvoice-multi",
 }
 # Where an engine wants to run when nothing has been configured. Only Kokoro
 # differs: it is a 310 MB fp32 graph on gpu and the CUDA provider is worth having,
