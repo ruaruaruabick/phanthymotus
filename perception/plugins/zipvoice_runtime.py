@@ -331,9 +331,13 @@ class ZipVoiceRuntime(object):
             tokens_str = self.tokenizer.texts_to_tokens([text_p])[0]
         prompt_tokens_str = self.tokenizer.texts_to_tokens([prompt_p])[0]
         if not prompt_tokens_str:
-            raise ValueError("empty prompt tokenization for {!r}".format(prompt_text))
+            raise ValueError(
+                "empty prompt tokenization for {} chars".format(len(prompt_text))
+            )
         if not tokens_str:
-            raise ValueError("empty text tokenization for {!r}".format(text))
+            raise ValueError(
+                "empty text tokenization for {} chars".format(len(text))
+            )
 
         token_duration = prompt_duration / (
             len(prompt_tokens_str) * effective_speed
@@ -347,17 +351,19 @@ class ZipVoiceRuntime(object):
         chunked_tokens_str = chunk_tokens_punctuation(tokens_str, max_tokens=max_tokens)
         chunked_ids = self.tokenizer.tokens_to_token_ids(chunked_tokens_str)
         log.info(
-            "[zipvoice] text frontend: lang=%s raw=%r tn=%r g2p=%r chunks=%s",
+            "[zipvoice] text frontend: lang=%s raw_chars=%d tn_chars=%d "
+            "g2p_tokens=%d chunks=%s",
             text_trace.get("lang", "?"),
-            text_trace.get("raw", text),
-            text_trace.get("tn", ""),
-            tokens_str,
+            len(str(text_trace.get("raw", text) or "")),
+            len(str(text_trace.get("tn", "") or "")),
+            len(tokens_str),
             [len(ids) for ids in chunked_ids],
         )
         prompt_ids = self.tokenizer.tokens_to_token_ids([prompt_tokens_str])[0]
         if not prompt_ids:
             raise ValueError(
-                "prompt tokens empty after id mapping for {!r}".format(prompt_text)
+                "prompt tokens empty after id mapping for {} chars".format(
+                    len(prompt_text))
             )
         tokenize_s = time.perf_counter() - t0
 
@@ -461,7 +467,9 @@ class ZipVoiceRuntime(object):
                 first_chunk_latency_s = time.perf_counter() - t_call_start
 
         if not chunk_wavs:
-            raise RuntimeError("no audio chunks generated for {!r}".format(text))
+            raise RuntimeError(
+                "no audio chunks generated for {} chars".format(len(text))
+            )
 
         t0 = time.perf_counter()
         if len(chunk_wavs) == 1:

@@ -78,9 +78,32 @@ _LOG_ARG_CHARS = 500
 REGISTER_ALIVE_INTERVAL_S = 1800.0
 
 
+# Payload keys that carry utterance / query text. The evaluation platform
+# inspects the container log and forbids test-set text in it, so these values
+# are replaced by their length before anything reaches a log line; the wire
+# response to the MCP client still carries the original payload.
+_LOG_TEXT_KEYS = frozenset({
+    "text", "query", "prompt", "prompt_text", "transcript", "sentence",
+})
+
+
+def _redact_for_log(value):
+    """Copy of an MCP payload with free-text values replaced by their length."""
+    if isinstance(value, dict):
+        return {
+            key: (f"<{len(val)} chars>"
+                  if key in _LOG_TEXT_KEYS and isinstance(val, str)
+                  else _redact_for_log(val))
+            for key, val in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_redact_for_log(item) for item in value]
+    return value
+
+
 def _brief(obj) -> str:
     """One-line, length-capped repr for logging an MCP payload."""
-    text = repr(obj)
+    text = repr(_redact_for_log(obj))
     if len(text) <= _LOG_ARG_CHARS:
         return text
     return f"{text[:_LOG_ARG_CHARS]}…[+{len(text) - _LOG_ARG_CHARS} chars]"
@@ -618,7 +641,8 @@ def make_handler():
                             if music_call:
                                 log.info("[mcp] phanthy_music result received (payload omitted)")
                             else:
-                                log.info(f"[mcp] tools/call result: {json.dumps(result)[:200]}")
+                                log.info("[mcp] tools/call result: %s",
+                                         json.dumps(_redact_for_log(result))[:200])
                         ok({"content": [{"type": "text", "text": json.dumps(result)}]})
                 else:
                     err(-32601, f"Method not found: {method}")

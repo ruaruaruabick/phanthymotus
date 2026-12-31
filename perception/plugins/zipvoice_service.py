@@ -159,9 +159,14 @@ class ZipVoiceService(object):
         )
         wav = np.asarray(wav, dtype=np.float32).reshape(-1)
         if wav.size == 0:
-            raise RuntimeError("ZipVoice produced empty audio for {!r}".format(text))
+            raise RuntimeError(
+                "ZipVoice produced empty audio ({} chars of input)".format(len(text))
+            )
         if not np.all(np.isfinite(wav)):
-            raise RuntimeError("ZipVoice produced non-finite samples for {!r}".format(text))
+            raise RuntimeError(
+                "ZipVoice produced non-finite samples ({} chars of input)"
+                .format(len(text))
+            )
         meta = {
             "language": lang,
             "voicepack": str(voicepack),

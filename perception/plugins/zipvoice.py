@@ -144,8 +144,8 @@ class ZipVoiceAdapter(TTSAdapter):
         started = monotonic()
         timeout = max(60.0, min(240.0, 60.0 + len(text)))
         log.info(
-            "[zipvoice] input text=%r (language=%s, voicepack=%s, speed=%.2f)",
-            text, language, voicepack, speed)
+            "[zipvoice] synthesizing %d chars (language=%s, voicepack=%s, speed=%.2f)",
+            len(text), language, voicepack, speed)
         wav, meta = proxy.call(
             "synthesize", timeout=timeout,
             text=text, voicepack=voicepack, language=language, speed=speed)

@@ -700,7 +700,8 @@ class MmsThaiTTSAdapter(TTSAdapter):
     def synthesize_stream(self, text: str):
         normalized = self._frontend.normalize(text)
         if not normalized:
-            log.warning("[tts] nothing speakable left in %r after Thai normalisation", text)
+            log.warning("[tts] nothing speakable left in %d chars after Thai "
+                        "normalisation", len(text))
             return
         for chunk in self._frontend.iter_chunks(normalized):
             audio = self._tts.generate(chunk, sid=self._sid, speed=self._speed)
@@ -1289,23 +1290,25 @@ class KokoroTTSAdapter(TTSAdapter):
             try:
                 audio = self._tts.generate(text, config)
             except Exception as error:
-                # Re-raise with the input attached. ONNX Runtime's own message names
-                # a graph node ("SequenceInsert", "Loop") and nothing about what was
-                # being said, so a failure in the field arrives as a stack trace with
-                # no way to reproduce it. One robot hit
+                # Re-raise with the voice/language/speaker metadata and the input
+                # length attached. ONNX Runtime's own message names a graph node
+                # ("SequenceInsert", "Loop") and nothing about what was being
+                # said, so a failure in the field arrives as a stack trace with no
+                # way to reproduce it. One robot hit
                 # "SequenceInsert ... tensor to be added has a different data type"
                 # on a sentence that synthesizes fine on both Orins, and the log gave
-                # no voice, language or text to work from.
+                # no voice, language or input size to work from. The utterance
+                # itself is never logged: evaluation logs must not carry
+                # test-set text.
                 raise RuntimeError(
                     f"kokoro generate failed (language={self._language}, espeak="
                     f"{self._voice}, speaker={self._voice_index}/{self.voice_name}, "
-                    f"global_sid={self._sid}, {len(text)} chars): {error}\n"
-                    f"  text: {text!r}"
+                    f"global_sid={self._sid}, {len(text)} chars): {error}"
                 ) from error
 
         samples = np.asarray(audio.samples, dtype=np.float32)
         if samples.size == 0:
-            log.warning("[tts] kokoro produced no audio for %r", text)
+            log.warning("[tts] kokoro produced no audio for %d chars", len(text))
             return
         # Resample the *whole* utterance, then frame it. Doing it per 3200-byte
         # frame would restart the filter every 100 ms and inject a transient each
@@ -1321,8 +1324,8 @@ class KokoroTTSAdapter(TTSAdapter):
         kana = self._ja().to_kana_only(text)
         phonemes = ja_phonemes.kana_to_phonemes(kana)
         if not phonemes.strip():
-            log.warning("[tts] nothing speakable left in %r after Japanese "
-                        "normalisation", text)
+            log.warning("[tts] nothing speakable left in %d chars after Japanese "
+                        "normalisation", len(text))
             return
 
         # Chunk-by-chunk, not synthesize()+concatenate. On CPU, also forced to
@@ -1366,8 +1369,8 @@ class KokoroTTSAdapter(TTSAdapter):
                     yield pcm[i:i + CHUNK_BYTES]
 
         if not produced_any:
-            log.warning("[tts] kokoro_direct produced no audio for %r (%r)",
-                        text, phonemes)
+            log.warning("[tts] kokoro_direct produced no audio for %d chars "
+                        "(%d phonemes)", len(text), len(phonemes))
 
     def set_speed(self, speed: float) -> None:
         # Applied per generate() call, so nothing reloads — same as the other two.
@@ -1696,7 +1699,7 @@ class _TTSNode(Node):
         except Exception:
             text = msg.data.strip()
         if text:
-            log.info(f"[tts] received text from topic: {text[:50]}...")
+            log.info("[tts] received text from topic (%d chars)", len(text))
             self._text_queue.put((text, '', '', self._current_gen()))
 
     def _worker(self):
@@ -1793,10 +1796,12 @@ class _TTSNode(Node):
                 split_first = bool(getattr(self._adapter, "split_first_sentence", False))
                 segments = self._split_text(
                     text, max_chars=280, split_first_sentence=split_first)
-                log.info(f"[tts] input text ({len(text)} chars): {text!r}")
+                log.info("[tts] input text (%d chars)", len(text))
                 if len(segments) > 1:
-                    log.info(f"[tts] split {len(text)} chars into {len(segments)} segments")
-                log.info(f"[tts] segments after split: {segments!r}")
+                    log.info("[tts] split %d chars into %d segments",
+                             len(text), len(segments))
+                log.info("[tts] segment lengths after split: %s",
+                         [len(segment) for segment in segments])
 
                 # Synthesis runs on its own thread. This adapter's
                 # synthesize_stream calls generate() once per segment and blocks

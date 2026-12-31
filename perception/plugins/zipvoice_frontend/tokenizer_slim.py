@@ -137,8 +137,9 @@ class EmiliaTokenizer(Tokenizer):
                     phoneme = [seg[0]]
                 else:
                     logging.warning(
-                        f"No English or Chinese characters found, \
-                            skipping segment of unknown language: {seg}"
+                        "No English or Chinese characters found, skipping "
+                        "segment of unknown language: %s (%d chars)",
+                        seg[1], len(seg[0])
                     )
                     continue
                 all_phoneme += phoneme
@@ -206,8 +207,8 @@ class EmiliaTokenizer(Tokenizer):
             # valid pinyin (in tone3 style) is alphabet + 1 number in [1-5].
             if not (text[0:-1].isalpha() and text[-1] in ("1", "2", "3", "4", "5")):
                 logging.warning(
-                    f"Strings enclosed with <> should be pinyin, \
-                    but got: {text}. Skipped it. "
+                    "Strings enclosed with <> should be pinyin, "
+                    "but got %d chars. Skipped it.", len(text)
                 )
                 return []
             else:

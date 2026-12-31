@@ -763,3 +763,135 @@ def test_vendored_frontend_tokenizes_all_four_languages():
         assert tokens == tokenizer.texts_to_tokens([text])[0], text
         assert trace["tokens"] == tokens and trace["lang"] and trace["tn"]
     self_check()
+
+
+# ── the evaluation log must never echo test-set text ─────────────────────────
+
+def test_adapter_logs_the_input_length_not_the_text(monkeypatch, tmp_path, caplog):
+    adapter, _, _, _ = _adapter(monkeypatch, tmp_path)
+    sentinel = "测试集里的秘密句子，不能出现在日志里"
+    with caplog.at_level("INFO", logger=zipvoice.log.name):
+        adapter.synthesize(sentinel)
+    assert sentinel not in caplog.text
+    assert "synthesizing {} chars".format(len(sentinel)) in caplog.text
+
+
+@pytest.mark.parametrize("wav", [np.zeros(0, dtype=np.float32),
+                                 np.array([np.nan], dtype=np.float32)])
+def test_the_service_error_messages_do_not_echo_the_text(wav):
+    svc = _service(_FakeRuntime(wav=wav))
+    sentinel = "测试集里的秘密句子"
+    with pytest.raises(RuntimeError) as excinfo:
+        svc.synthesize(sentinel, voicepack="01yuewen")
+    assert sentinel not in str(excinfo.value)
+    assert "{} chars of input".format(len(sentinel)) in str(excinfo.value)
+
+
+class _TracingTokenizer(_FakeTokenizer):
+    def tokenize_with_trace(self, text):
+        tokens = self.texts_to_tokens([text])[0]
+        return tokens, {"lang": "zh", "raw": text, "tn": text, "tokens": tokens}
+
+
+def test_runtime_logs_lengths_and_never_the_utterance(tmp_path, caplog):
+    _write_voicepack(tmp_path, "01yuewen_yue")
+    runtime = zvr.ZipVoiceRuntime(
+        _TeSess(), _FmSess(), _VocosSess(), _TracingTokenizer(), tmp_path,
+        num_step=1)
+    sentinel = "测试集秘密句子XYZ"
+    prompt = "提示词也保密"
+    with caplog.at_level("INFO", logger=zvr.log.name):
+        runtime.generate(sentinel, prompt, "01yuewen_yue", seed=1)
+    assert sentinel not in caplog.text and prompt not in caplog.text
+    assert "raw_chars=" in caplog.text and "tn_chars=" in caplog.text
+    assert "g2p_tokens=" in caplog.text
+
+
+class _EmptyTextTokenizer:
+    def tokenize_with_trace(self, text):
+        return [], {"lang": "zh", "raw": text, "tn": text, "tokens": []}
+
+    def texts_to_tokens(self, texts):
+        return [["a"] for _ in texts]
+
+    def tokens_to_token_ids(self, token_lists):
+        return [[1] for _ in token_lists]
+
+
+def test_runtime_errors_name_the_length_not_the_text(tmp_path):
+    _write_voicepack(tmp_path, "01yuewen_yue")
+    runtime = zvr.ZipVoiceRuntime(
+        _TeSess(), _FmSess(), _VocosSess(), _EmptyTextTokenizer(), tmp_path,
+        num_step=1)
+    sentinel = "测试集秘密句子"
+    with pytest.raises(ValueError) as excinfo:
+        runtime.generate(sentinel, "提示词", "01yuewen_yue", seed=1)
+    assert sentinel not in str(excinfo.value)
+    assert "empty text tokenization for {} chars".format(len(sentinel)) in str(excinfo.value)
+
+
+def test_mcp_log_payloads_redact_free_text():
+    import main
+
+    sentinel = "测试集里的秘密句子，不能出现在日志里"
+    args = {"action": "speak", "instance_id": "tts", "text": sentinel}
+    brief = main._brief(args)
+    assert sentinel not in brief
+    assert "<{} chars>".format(len(sentinel)) in brief
+    result = {"status": "queued", "action_id": "speak-1", "text": sentinel}
+    assert sentinel not in main._brief(result)
+    assert main._redact_for_log({"nested": [{"query": sentinel, "n": 1}]}) == {
+        "nested": [{"query": "<{} chars>".format(len(sentinel)), "n": 1}]}
+
+
+def test_mcp_http_logs_redact_utterance_but_reply_keeps_payload():
+    import io
+    import json
+    import logging
+    import urllib.request
+    from unittest.mock import patch
+
+    import main
+
+    class _SpeakBundle:
+        def get_all_tools(self):
+            return [{"name": "tts"}]
+
+        def dispatch(self, name, args):
+            return {"status": "queued", "action_id": "speak-1",
+                    "text": args.get("text", "")}
+
+        def owns(self, name):
+            return name == "tts"
+
+    sentinel = "测试集里的秘密句子，不能出现在日志里"
+    captured = io.StringIO()
+    handler = logging.StreamHandler(captured)
+    main.log.addHandler(handler)
+    old_level = main.log.level
+    main.log.setLevel(logging.INFO)
+    server = main.ThreadingHTTPServer(("127.0.0.1", 0), main.make_handler())
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        with patch.object(main, "_bundle", _SpeakBundle()):
+            body = json.dumps({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "tts", "arguments": {
+                    "action": "speak", "text": sentinel}},
+            }).encode()
+            request = urllib.request.Request(
+                "http://127.0.0.1:%d" % server.server_port, body,
+                headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(request, timeout=5) as response:
+                payload = json.load(response)["result"]["content"][0]["text"]
+        assert json.loads(payload)["text"] == sentinel
+        logged = captured.getvalue()
+        assert sentinel not in logged
+        assert "<{} chars>".format(len(sentinel)) in logged
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(2)
+        main.log.removeHandler(handler)
+        main.log.setLevel(old_level)

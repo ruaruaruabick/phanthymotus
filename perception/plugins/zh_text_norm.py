@@ -247,7 +247,8 @@ class ZhTextNormalizer:
             try:
                 chunk = normalizer.normalize(chunk)
             except Exception as error:  # noqa: BLE001
-                log.warning("[tts] ZH normalisation failed on %r: %s", chunk, error)
+                log.warning("[tts] ZH normalisation failed on %d chars: %s",
+                            len(chunk), error)
                 return chunk
         return chunk
 
