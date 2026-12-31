@@ -622,6 +622,8 @@ print('[build] kokoro-trt frontend ok')"; \
 # pypinyin/cn2an/inflect/num2words match the VITS2/Kokoro frontend pins so a
 # dependency bump cannot drift here alone. numpy is restated on the pip command
 # line and asserted afterwards for the same reason the Kokoro layer does it.
+# The self-check reads versions through importlib.metadata: inflect 7.x dropped
+# the module-level __version__ attribute, so getattr-style probes do not work.
 #
 # Same ARG placement as the Thai/Japanese/Kokoro layers above (cache: an ARG up
 # top would invalidate the whole ~16 GB image for a 9 MB wheel). ENABLE_ZIPVOICE=0
@@ -662,8 +664,9 @@ assert len(data) == size and actual == sha, \
       pip3 install --no-cache-dir -i "${PYPI_MIRROR}" \
         "numpy==${NUMPY_VERSION}" -r /tmp/zipvoice-requirements.txt && \
       python3 -c "import numpy, piper_phonemize, pypinyin, cn2an, inflect, num2words; \
+import importlib.metadata as m; \
 assert numpy.__version__ == '${NUMPY_VERSION}', numpy.__version__; \
-print('[build] zipvoice deps ok: piper_phonemize, pypinyin %s, cn2an %s, inflect %s, num2words %s' % (pypinyin.__version__, cn2an.__version__, inflect.__version__, num2words.__version__))"; \
+print('[build] zipvoice deps ok: piper_phonemize, pypinyin %s, cn2an %s, inflect %s, num2words %s' % (m.version('pypinyin'), m.version('cn2an'), m.version('inflect'), m.version('num2words')))"; \
     fi && rm -f "/tmp/${WHEEL_FILE:-.none}" /tmp/zipvoice-requirements.txt
 
 # ── Application code ───────────────────────────────────────────────
