@@ -661,8 +661,9 @@ assert len(data) == size and actual == sha, \
       pip3 install --no-cache-dir -i "${PYPI_MIRROR}" \
         "numpy==${NUMPY_VERSION}" -r /tmp/zipvoice-requirements.txt && \
       python3 -c "import numpy, piper_phonemize, pypinyin, cn2an, inflect, num2words; \
+from importlib.metadata import version; \
 assert numpy.__version__ == '${NUMPY_VERSION}', numpy.__version__; \
-print('[build] zipvoice deps ok: piper_phonemize, pypinyin %s, cn2an %s, inflect %s, num2words %s' % (pypinyin.__version__, cn2an.__version__, inflect.__version__, num2words.__version__))"; \
+print('[build] zipvoice deps ok: piper_phonemize, pypinyin %s, cn2an %s, inflect %s, num2words %s' % (version('pypinyin'), version('cn2an'), version('inflect'), version('num2words')))"; \
     fi && rm -f /tmp/piper_phonemize-*.whl /tmp/zipvoice-requirements.txt
 
 # ── Application code ───────────────────────────────────────────────
