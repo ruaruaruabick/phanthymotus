@@ -154,8 +154,9 @@ def test_device_schema_default_is_cpu():
 def test_asr_models_supporting():
     assert "sensevoice-small" in asr.asr_models_supporting("gpu")
     assert "parakeet-en" in asr.asr_models_supporting("gpu")
-    # Measured 0.80x on CUDA — deliberately absent.
-    assert "x-asr-zh-en" not in asr.asr_models_supporting("gpu")
+    # fp16 gpu entry added after its transcripts were read on jp5.11/jp6.1;
+    # the old mixed int8 bundle was 0.80x on CUDA and stayed cpu-only.
+    assert "x-asr-zh-en" in asr.asr_models_supporting("gpu")
     assert asr.asr_models_supporting("cpu") == sorted(
         model for model, info in asr.ASR_MODELS.items() if "cpu" in info["devices"])
     assert "whisper-turbo-q5" in asr.asr_models_supporting("gpu")
@@ -306,9 +307,10 @@ def test_config_degrades_a_carried_over_device_instead_of_rejecting(monkeypatch)
     card running the previous model while the operator believed they had
     switched — seen on Orin5, where a parakeet-en request was rejected and the
     transcripts that followed were sensevoice-small's. (parakeet-en has gpu
-    weights now, so the cpu-only model under test here is x-asr-zh-en — the
-    only one left after the paraformers and zipformer-en were dropped.)
+    weights now; x-asr-zh-en has a gpu fp16 entry too, so its gpu row is
+    stripped here to keep a cpu-only model as the fixture.)
     """
+    monkeypatch.delitem(asr.ASR_MODELS["x-asr-zh-en"]["devices"], "gpu")
     plugin, loads = _plugin_with(monkeypatch, "sensevoice-small", "gpu")
 
     result = plugin.dispatch("asr", {"action": "config",
@@ -326,6 +328,7 @@ def test_config_still_rejects_an_explicit_unsupported_device(monkeypatch):
     Degrading this one silently is how a "GPU is not faster" bug report gets
     written against a model that never ran on the GPU at all.
     """
+    monkeypatch.delitem(asr.ASR_MODELS["x-asr-zh-en"]["devices"], "gpu")
     plugin, loads = _plugin_with(monkeypatch, "x-asr-zh-en", "cpu")
 
     result = plugin.dispatch("asr", {"action": "config",

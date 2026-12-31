@@ -1683,8 +1683,23 @@ just a different provider string.
 | `asr_model` | `device: cpu` | `device: gpu` | gpu speed-up |
 |-------------|---------------|---------------|--------------|
 | `sensevoice-small` (default) | int8, 228 MB | **fp16, 448 MB** | **3.4x** per utterance ⚠️ |
-| `x-asr-zh-en` | int8 + fp32 | — not offered | 0.80x, i.e. slower |
+| `x-asr-zh-en` | int8 + fp32 | **fp16, 299 MiB** (313 MB) | **1.7–2.3x** (jp5.11/jp6.1) |
 | `parakeet-en` | int8, 104 MB | **fp32, 437 MB** | **4.9x** long / **2.0x** short |
+
+`x-asr-zh-en`'s gpu bundle is the all-fp16 conversion of the same checkpoint
+across 7 files, shipped as one archive `x-asr-zh-en-punct-fp16.tar.gz` (271 MiB;
+299 MiB unpacked) on ModelScope `ruabick/x-asr` (default base
+`https://modelscope.cn/models/ruabick/x-asr/resolve/master`; override with
+`X_ASR_GPU_MODEL_BASE_URL`, `{file}` templates supported), pinned by size
+(284,447,366 B) and SHA256
+(`10b4be2550f3686e615e81060d37c268aac704505c4fbc55d5ef41ed21728777`) in
+`X_ASR_GPU_ARCHIVE` (`utils/model_downloader.py`). Measured in the perception
+container on Orin5 (jp5.11) and Orin6 (jp6.1) against the int8 cpu bundle:
+451/265/254/511/875 ms vs 876/475/442/794/1560 ms and
+366/223/214/343/614 ms vs 810/438/408/734/1445 ms on the five packaged test
+clips. Transcripts were read: fp16/cuda matched fp32/cuda on Orin6 and was
+stable on both lines, while int8/cuda lost a word. fp16 on the cpu provider
+produced dropped/wrong words on Orin5 — never pair it with cpu.
 
 ### Removed models
 
@@ -2374,8 +2389,9 @@ res.event     # '<|Laughter|>' / '<|Speech|>' / '<|BGM|>' …
 ### tag 走返回值，不走适配器上的状态
 
 `ASRAdapter.transcribe_rich()` 返回 `(text, extras)`；基类默认实现返回
-`(transcribe(...), {})`，所以 parakeet / x-asr 下这些 key 干脆不出现，而不是出现一
-个空值让 LLM 以为「判断过、没有情绪」。
+`(transcribe(...), {})`，所以 parakeet 下这些 key 干脆不出现，而不是出现一
+个空值让 LLM 以为「判断过、没有情绪」；x-asr 只多出按解码文本推断的 `lang`
+（zh/en，含粤语特征字时为 yue，见 `plugins/x_asr.py` 的 `infer_language`）。
 
 不要改成在适配器上记一个 `self._last_emotion`：`ASRPlugin._adapter` 是 **plugin 级
 的单个实例**，被所有 `_ASRNode` 共用（见 `_apply_shared`），而每个 node 有自己的

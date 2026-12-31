@@ -38,23 +38,23 @@ plugins:
 
   asr:
     enabled: true
-    # Matches the configSchema default. SenseVoice on CPU is also the faster of
-    # the two int8 options (RTF 14.2x vs 9.1x for streaming paraformer) and has
-    # the largest gpu upside (fp16).
-    asr_model: sensevoice-small   # x-asr-zh-en | parakeet-en | sensevoice-small
+    # X-ASR zh+en on the fp16 CUDA bundle: measured ~1.7-2.3x faster than its
+    # int8 cpu bundle on jp5.11/jp6.1 (transcripts read). The configSchema
+    # default stays sensevoice-small; this deployment ships X-ASR on gpu.
+    asr_model: x-asr-zh-en   # x-asr-zh-en | parakeet-en | sensevoice-small
     # cpu | gpu — which weights get loaded is per (model, device) in
     # plugins/asr.py ASR_MODELS. gpu needs the CUDA sherpa-onnx wheel (jetson
-    # jp5.11 only) and is only offered for models where it was benchmarked and
-    # the transcripts were read: sensevoice-small (fp16) and parakeet-en
-    # (fp32). x-asr-zh-en is cpu-only — its int8 weights are slower on CUDA, not
-    # faster, because ONNX Runtime's CUDA provider has no int8 kernels.
+    # jp5.11 / jp6.1) and is only offered for models where it was benchmarked and
+    # the transcripts were read: sensevoice-small (fp16), parakeet-en (fp32) and
+    # x-asr-zh-en (fp16 — its int8 bundle is slower on CUDA, not faster, because
+    # ONNX Runtime's CUDA provider has no int8 kernels).
     #
     # gpu is ~3.4x faster per utterance (58 ms vs 195 ms p50 on 1-4 s of speech)
     # and costs ~2 GB RAM against ~0.5 GB on cpu, ~1.4 GB of it a CUDA context
     # the process never returns. On a 7.4 GB Orin already running vop + OCR +
     # TTS that is enough to run the box out of memory, so cpu is the default
     # even on images that could use the GPU. Numbers in utils/onnx_provider.py.
-    device: cpu
+    device: gpu
     num_threads: 2   # cpu only; 4 buys ~1.2-1.5x. Ignored on gpu.
     # Decode 1 s of silence after the model loads. On gpu the first inference
     # costs ~1.7 s (lazy kernels, cuDNN autotune, memory pool) against a 58 ms

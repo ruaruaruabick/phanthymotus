@@ -6,6 +6,7 @@ import hashlib
 import io
 import logging
 import os
+import re
 import struct
 import tempfile
 import threading
@@ -19,6 +20,55 @@ MAX_ACTIVE_PATHS = 10
 HOTWORDS_SCORE = 2.5
 
 log = logging.getLogger(__name__)
+
+# Per-device weight files. The cpu bundle is mixed precision (int8 encoder and
+# joiner, fp32 decoder); quantised weights are right on the CPU and wrong on the
+# GPU, where ONNX Runtime's CUDA provider has no int8 kernels. The gpu bundle is
+# the all-fp16 conversion of the same checkpoint — measured 1.7-2.3x faster than
+# the int8 cpu bundle on Orin5 (jp5.11) and Orin6 (jp6.1). fp16 must never be
+# loaded on the cpu provider: it produces wrong transcripts there.
+_WEIGHT_FILES = {
+    "cpu": (
+        "encoder-epoch-99-avg-1.int8.onnx",
+        "decoder-epoch-99-avg-1.onnx",
+        "joiner-epoch-99-avg-1.int8.onnx",
+    ),
+    "gpu": (
+        "encoder-epoch-99-avg-1.fp16.onnx",
+        "decoder-epoch-99-avg-1.fp16.onnx",
+        "joiner-epoch-99-avg-1.fp16.onnx",
+    ),
+}
+
+_CANTONESE_MARKERS = frozenset(
+    "嘅咗唔係佢哋咁冇喺啲俾嚟睇攞乜嘢啩攰㗎嗰咪"
+)
+_CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
+_LATIN_RE = re.compile(r"[A-Za-z]")
+
+
+def weight_files(device: str) -> tuple[str, str, str]:
+    """(encoder, decoder, joiner) filenames for the requested device."""
+    return _WEIGHT_FILES["gpu" if device == "gpu" else "cpu"]
+
+
+def infer_language(text: str) -> str:
+    """Best-effort zh/en/yue tag for the decoded text.
+
+    X-ASR is a zh+en model and does not expose a language id. Chinese script is
+    reported as zh, English as en, and yue only when the transcript carries
+    Cantonese-specific characters — a Cantonese utterance decoded into Mandarin
+    characters is indistinguishable from Mandarin here, so it reads as zh.
+    Mixed zh/en picks the majority script; text with neither script (numbers,
+    punctuation, empty) returns "" so no bogus lang is emitted.
+    """
+    cjk = len(_CJK_RE.findall(text))
+    latin = len(_LATIN_RE.findall(text))
+    if cjk == 0 and latin == 0:
+        return ""
+    if cjk >= latin:
+        return "yue" if any(ch in _CANTONESE_MARKERS for ch in text) else "zh"
+    return "en"
 
 
 def _prepare_hotwords_file(
@@ -80,12 +130,14 @@ class XASRAdapter:
         device: str = "cpu",
         num_threads: int = 2,
     ):
-        from utils.onnx_provider import provider_for_device
+        from utils.onnx_provider import normalize_device, provider_for_device
 
         root = Path(model_dir)
-        encoder = root / "encoder-epoch-99-avg-1.int8.onnx"
-        decoder = root / "decoder-epoch-99-avg-1.onnx"
-        joiner = root / "joiner-epoch-99-avg-1.int8.onnx"
+        device = normalize_device(device)
+        encoder_name, decoder_name, joiner_name = weight_files(device)
+        encoder = root / encoder_name
+        decoder = root / decoder_name
+        joiner = root / joiner_name
         tokens = root / "tokens.txt"
         bpe_model = root / "bpe.model"
         bpe_vocab = root / "bpe.vocab"
@@ -107,9 +159,9 @@ class XASRAdapter:
 
         import sherpa_onnx
 
-        # This bundle only exists in mixed int8/fp32 form, so ASR_MODELS lists no
-        # gpu entry for it and device is effectively always cpu. The call stays so
-        # a forced device=gpu is reported rather than silently honoured.
+        # Each device loads its own bundle (cpu int8/fp32, gpu fp16);
+        # provider_for_device refuses a quantised gpu pair or an fp16 cpu pair
+        # if the registry is ever wrong.
         provider = provider_for_device(device,
                                        (str(encoder), str(decoder), str(joiner)))
         encoded_hotwords = _prepare_hotwords_file(hotwords)
