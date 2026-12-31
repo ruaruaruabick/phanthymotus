@@ -608,6 +608,38 @@ def test_build_without_onnxruntime_raises(monkeypatch, tmp_path):
         zvs.build(str(_release(tmp_path)))
 
 
+def test_the_load_lock_serializes_concurrent_holders(tmp_path):
+    """Darvin starts three containers at once on one 8 GB Orin without a shared
+    /models mount; their session builds must take turns through the same lock
+    file instead of stacking three load peaks on one box."""
+    first_in, release_first, second_in = (threading.Event(), threading.Event(),
+                                          threading.Event())
+
+    def hold():
+        with zvs._load_lock(tmp_path):
+            first_in.set()
+            release_first.wait(5)
+
+    def follow():
+        first_in.wait(5)
+        with zvs._load_lock(tmp_path):
+            second_in.set()
+
+    first = threading.Thread(target=hold)
+    second = threading.Thread(target=follow)
+    first.start()
+    second.start()
+    try:
+        assert first_in.wait(5)
+        assert not second_in.wait(0.3), "second holder entered while the first held the lock"
+        release_first.set()
+        assert second_in.wait(5)
+    finally:
+        release_first.set()
+        first.join(5)
+        second.join(5)
+
+
 # ── vendored runtime with injected sessions ──────────────────────────────────
 
 class _FakeTokenizer:

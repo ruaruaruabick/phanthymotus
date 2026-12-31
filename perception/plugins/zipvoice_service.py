@@ -16,8 +16,12 @@ comes back with anything other than CUDA first is rejected rather than
 silently running fp32 on the CPU. There is no int8 fallback and no CPU path.
 """
 
+import ctypes
+import gc
 import logging
 import re
+import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -25,11 +29,62 @@ import numpy as np
 from plugins.zipvoice_runtime import ZipVoiceRuntime
 
 try:
+    import fcntl
+except ImportError:  # dev hosts without POSIX file locking
+    fcntl = None
+
+try:
     import onnxruntime as ort
 except ImportError:  # dev hosts without ORT; the worker child always has it
     ort = None
 
 log = logging.getLogger(__name__)
+
+
+def _malloc_trim():
+    try:
+        trim = ctypes.CDLL("libc.so.6").malloc_trim
+        trim.argtypes = [ctypes.c_size_t]
+        trim(0)
+    except Exception:
+        pass
+
+
+@contextmanager
+def _load_lock(release):
+    """Serialize the CUDA session builds across concurrent containers.
+
+    Darvin starts three or more perception containers from the same image with
+    ``--ipc=host`` and no shared ``/models`` mount, so every container builds
+    its own ZipVoice sessions at the same moment. ``/dev/shm`` is host-shared
+    under ``--ipc=host``: taking turns there keeps three peak loads from
+    stacking on one 8 GB Orin, where the concurrent starts were OOM-killed
+    (exit 137). Falls back to the model dir, then ``tempfile``, when /dev/shm
+    is not writable.
+    """
+    if fcntl is None:
+        yield
+        return
+    lock_file = None
+    for candidate in (Path("/dev/shm/zipvoice_load.lock"),
+                      Path(release) / ".zipvoice_load.lock",
+                      Path(tempfile.gettempdir()) / "zipvoice_load.lock"):
+        try:
+            lock_file = open(candidate, "a+")
+            break
+        except OSError:
+            continue
+    if lock_file is None:
+        yield
+        return
+    try:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+        finally:
+            lock_file.close()
 
 LANGUAGES = ("zh", "en", "yue", "mix")
 _EXPLICIT_TAG_RE = re.compile(r"^\s*\[(yue|zh|en|mix)\]\s*", re.IGNORECASE)
@@ -209,23 +264,28 @@ def build(release_dir, *, threads=4, num_step=8, device_id=0):
         )
     log.info("[zipvoice] building CUDA sessions from %s (threads=%s, num_step=%s, device_id=%s)",
              release, threads, num_step, device_id)
-    te_sess = _build_session("text_encoder", release / "onnx/text_encoder.onnx",
-                             threads, device_id)
-    fm_sess = _build_session("fm_decoder", release / "onnx/fm_decoder.onnx",
-                             threads, device_id)
-    vocos_sess = _build_session("vocos", release / "onnx/vocos.onnx",
-                                threads, device_id)
-    from plugins.zipvoice_frontend.tokenizer_slim import MultiLingualTokenizer
+    with _load_lock(release):
+        te_sess = _build_session("text_encoder", release / "onnx/text_encoder.onnx",
+                                 threads, device_id)
+        fm_sess = _build_session("fm_decoder", release / "onnx/fm_decoder.onnx",
+                                 threads, device_id)
+        vocos_sess = _build_session("vocos", release / "onnx/vocos.onnx",
+                                    threads, device_id)
+        from plugins.zipvoice_frontend.tokenizer_slim import MultiLingualTokenizer
 
-    tokenizer = MultiLingualTokenizer(token_file=str(release / "tokens.txt"))
-    runtime = ZipVoiceRuntime(
-        te_sess,
-        fm_sess,
-        vocos_sess,
-        tokenizer,
-        release,
-        num_step=int(num_step),
-    )
+        tokenizer = MultiLingualTokenizer(token_file=str(release / "tokens.txt"))
+        runtime = ZipVoiceRuntime(
+            te_sess,
+            fm_sess,
+            vocos_sess,
+            tokenizer,
+            release,
+            num_step=int(num_step),
+        )
+        # Hand the allocator's transient load buffers back before the next
+        # container's build starts (same rule as kokoro_trt's plan load).
+        gc.collect()
+        _malloc_trim()
     return ZipVoiceService(
         release,
         te_sess,
