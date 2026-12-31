@@ -731,7 +731,7 @@ TOOLS = [
                                   "description": "Inference device. Supported precision and memory "
                                                  "depend on the model; Whisper Turbo Q5 and Qwen3-ASR Q5 require GPU",
                                   "default": "cpu", "scope": "shared",
-                                  "x-show-when": {"asr_model": ["parakeet-en", "qwen3-asr-q5", "sensevoice-small", "whisper-turbo-q5"]}},
+                                  "x-show-when": {"asr_model": ["parakeet-en", "qwen3-asr-q5", "sensevoice-small", "whisper-turbo-q5", "x-asr-zh-en"]}},
                 # `kws` (a second sherpa KeywordSpotter on the raw audio) was
                 # removed; REMOVED_TRIGGER_MODES migrates cards still set to it.
                 "trigger_mode":  {"type": "string", "enum": ["vad", "asr_kws", "asr_kws_dialogue"], "description": "Trigger mode (vad = always listen, asr_kws = ASR + phoneme matching, asr_kws_dialogue = 唤醒后连续对话：唤醒或机器人说完话后一段时间内不用再叫唤醒词)", "default": "asr_kws", "scope": "shared"},
@@ -757,9 +757,10 @@ TOOLS = [
                 # 留 text。打开它不加载模型、不多一次推理 —— 只是别再扔掉。
                 # 默认开，且无信息的取值（NEUTRAL / Speech / EMO_UNKNOWN）会被
                 # 压掉，所以普通一句话只多出一个 lang 字段。
-                # 只对 sensevoice-small 有意义：别的模型的结果里没有这些字段，
-                # 开着也只是调一个返回空 dict 的默认实现。
-                "emit_audio_tags": {"type": "boolean", "description": "Include detected language in ASR output. SenseVoice also provides audio-event metadata; Whisper Turbo and Qwen3-ASR provide language only", "default": True, "scope": "shared", "x-show-when": {"asr_model": ["sensevoice-small", "whisper-turbo-q5", "qwen3-asr-q5"]}},
+                # sensevoice/whisper/qwen3 的 lang 来自模型本身；x-asr 没有语种
+                # 输出，lang 按解码文本推断（见 plugins/x_asr.py）。parakeet 的
+                # 结果里没有这些字段，开着也只是调一个返回空 dict 的默认实现。
+                "emit_audio_tags": {"type": "boolean", "description": "Include detected language in ASR output. SenseVoice also provides audio-event metadata; Whisper Turbo and Qwen3-ASR provide language only; X-ASR infers zh/en/yue from its transcript", "default": True, "scope": "shared", "x-show-when": {"asr_model": ["sensevoice-small", "whisper-turbo-q5", "qwen3-asr-q5", "x-asr-zh-en"]}},
                 # 默认 **关**，而上面那个默认开。不是保守，是实测：Orin 6 上 351
                 # 段真机语音里 340 段是 NEUTRAL/EMO_UNKNOWN，剩下 11 段基本是错的
                 # （「小范小范，你好呀。」→ SAD，出现三次；「我的断网了？」→ HAPPY）。
@@ -1027,7 +1028,16 @@ class SherpaOnnxXASRAdapter(ASRAdapter):
     def transcribe_aligned(self, wav_bytes: bytes, language: str,
                            include_emotion: bool = False) -> tuple[str, dict, dict]:
         text, alignment = self._delegate.transcribe_aligned(wav_bytes, language)
-        return text, {}, alignment
+        from plugins.x_asr import infer_language
+        lang = infer_language(text)
+        tags = {"lang": lang} if lang else {}
+        return text, tags, alignment
+
+    def transcribe_rich(self, wav_bytes: bytes, language: str,
+                        include_emotion: bool = False) -> tuple[str, dict]:
+        text, tags, _alignment = self.transcribe_aligned(
+            wav_bytes, language, include_emotion)
+        return text, tags
 
 
 # ASR model registry.
@@ -1068,11 +1078,27 @@ ASR_MODELS = {
         "label": "X-ASR Bilingual (zh+en, offline transducer)",
         "adapter": SherpaOnnxXASRAdapter,
         "devices": {
-            # No gpu entry: measured 0.80x on CUDA at matched threads. Its bundle
-            # is mixed precision (int8 encoder+joiner, fp32 decoder) and the int8
-            # parts are enough to make the GPU lose.
+            # Mixed-precision bundle (int8 encoder+joiner, fp32 decoder).
+            # Pointing CUDA at these int8 weights measured 0.80x on long audio,
+            # because the quantised parts fall back to CPU node by node; the gpu
+            # entry below is the separate all-fp16 conversion.
             "cpu": {"download": "asr_x_asr", "dtype": "int8",
                     "dir": "/models/sherpa-onnx/x-asr-zh-en"},
+            # fp16, measured on BOTH lines — Orin5 (jp5.11) and Orin6 (jp6.1) —
+            # against the int8 cpu entry on the same 5 packaged test clips:
+            #
+            #   orin5: 451/265/254/511/875 ms cuda vs 876/475/442/794/1560 ms cpu
+            #   orin6: 366/223/214/343/614 ms cuda vs 810/438/408/734/1445 ms cpu
+            #
+            # ~1.7-1.9x (jp5.11) and ~1.9-2.3x (jp6.1). Transcripts were read,
+            # not just timed: fp16/cuda matched fp32/cuda on Orin6 and was stable
+            # on both lines, while int8/cuda lost a word (实词 -> 食材). fp16 must
+            # NOT be used on cpu: under the ORT 1.15.1 cpu wheel it produced
+            # dropped/wrong words — provider_for_device refuses that pair.
+            # The unpacked bundle is 299 MiB (313 MB) across 7 files, fetched as a
+            # single 271 MiB tar.gz from ModelScope ruabick/x-asr.
+            "gpu": {"download": "asr_x_asr_gpu", "dtype": "fp16",
+                    "dir": "/models/sherpa-onnx/x-asr-zh-en-gpu"},
         },
     },
     "parakeet-en": {
@@ -1380,7 +1406,8 @@ def _build_asr_adapter(cfg: dict, on_status=None) -> Optional[ASRAdapter]:
         if device == "gpu":
             # Size/SHA256-pinned: these are the largest downloads in the stack.
             from utils.model_downloader import ensure_gpu_model
-            ensure_gpu_model(spec["download"], model_dir, progress_cb=_on_progress)
+            ensure_gpu_model(spec["download"], model_dir,
+                             progress_cb=_on_progress, stage_cb=_on_stage)
         else:
             from utils.model_downloader import ensure_model
             # The cpu weights arrive as an archive, so this path has a second wait

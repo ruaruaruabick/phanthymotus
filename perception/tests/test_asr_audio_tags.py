@@ -105,7 +105,7 @@ def test_event_key_is_namespaced():
 # ── 适配器 ───────────────────────────────────────────────────────────────────
 
 class _PlainAdapter(asr_module.ASRAdapter):
-    """没有 tag 的模型（parakeet / x-asr 走的就是这条默认实现）。"""
+    """没有 tag 的模型（parakeet 走的就是这条默认实现）。"""
 
     def transcribe(self, wav_bytes, language):
         return "  你好  "
@@ -206,9 +206,25 @@ def test_adapters_return_alignment_from_the_same_decode(model):
     adapter._recognizer = recognizer
     text, tags, alignment = adapter.transcribe_aligned(_wav(), 'zh-CN')
     assert text == '你好'
-    assert tags == {}
+    expected_tags = {'lang': 'zh'} if model == 'x-asr' else {}
+    assert tags == expected_tags
     assert alignment == {'tokens': ['你', '好'], 'timestamps': [0.02, 0.06], 'duration_s': 0.1}
     assert recognizer.decoded == 1
+
+
+def test_x_asr_rich_output_carries_inferred_lang():
+    """x-asr 没有语种输出，但 payload 的 lang 按解码文本推断。"""
+    from plugins.x_asr import XASRAdapter
+    delegate = XASRAdapter.__new__(XASRAdapter)
+    delegate.transcribe = lambda wav, language: 'Hello world'
+    delegate.transcribe_aligned = lambda wav, language: (
+        'Hello world', {'tokens': [], 'timestamps': [], 'duration_s': 0.1})
+    adapter = asr_module.SherpaOnnxXASRAdapter.__new__(
+        asr_module.SherpaOnnxXASRAdapter)
+    adapter._delegate = delegate
+    text, tags = adapter.transcribe_rich(_wav(), 'zh-CN')
+    assert text == 'Hello world'
+    assert tags == {'lang': 'en'}
 
 
 def test_sensevoice_pads_tail_silence():
@@ -359,7 +375,7 @@ def test_background_publish_without_tags_is_unchanged():
 
 # ── 配置 ─────────────────────────────────────────────────────────────────────
 
-def test_schema_declares_the_switch_only_for_sensevoice():
+def test_schema_declares_the_switch_for_language_models():
     schema = None
     for tool in asr_module.TOOLS:
         if "configSchema" in tool:
@@ -369,7 +385,7 @@ def test_schema_declares_the_switch_only_for_sensevoice():
     field = schema["emit_audio_tags"]
     assert field["default"] is True
     assert field["scope"] == "shared"
-    assert field["x-show-when"] == {"asr_model": ["sensevoice-small", "whisper-turbo-q5", "qwen3-asr-q5"]}
+    assert field["x-show-when"] == {"asr_model": ["sensevoice-small", "whisper-turbo-q5", "qwen3-asr-q5", "x-asr-zh-en"]}
 
 
 def test_schema_defaults_emotion_off():

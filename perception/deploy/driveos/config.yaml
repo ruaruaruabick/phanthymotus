@@ -20,7 +20,9 @@ plugins:
     japanese_worker_device: cpu
   asr:
     # SenseVoice int8: 212 ms on cpu, 441 ms on the GPU (quantised ops fall back
-    # per node). Measured on the A3, 2026-12-12.
+    # per node). Measured on the A3, 2026-12-12. Pin the model too: the shared
+    # config.yaml now ships X-ASR on the fp16 GPU bundle.
+    asr_model: sensevoice-small
     device: cpu
   face_recognition:
     # scrfd 316 → 17 ms, edgeface 58 → 9 ms on the A3's GPU.

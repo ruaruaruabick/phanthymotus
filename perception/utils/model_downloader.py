@@ -677,6 +677,23 @@ def _download_verified_bundle(
 SHERPA_GPU_MODEL_BASE = os.environ.get(
     "SHERPA_GPU_MODEL_BASE_URL", f"{COS_BASE}/sherpa-onnx-gpu"
 )
+# X-ASR's fp16 GPU weights ship as one tar.gz archive on ModelScope
+# (ruabick/x-asr) instead of seven separate COS files: a single pinned
+# archive, default base `.../resolve/master` with `{file}` templates
+# supported, overridable with X_ASR_GPU_MODEL_BASE_URL. Pinned from the copy
+# downloaded back out of ModelScope (hash the download, not the source); size
+# and SHA256 were re-checked after the upload. 7 files at the archive root,
+# no top-level directory.
+X_ASR_GPU_MODELSCOPE_REPO = "ruabick/x-asr"
+X_ASR_GPU_MODEL_BASE = os.environ.get(
+    "X_ASR_GPU_MODEL_BASE_URL",
+    f"https://modelscope.cn/models/{X_ASR_GPU_MODELSCOPE_REPO}/resolve/master",
+)
+X_ASR_GPU_ARCHIVE = {
+    "archive": "x-asr-zh-en-punct-fp16.tar.gz",
+    "size": 284447366,
+    "sha256": "10b4be2550f3686e615e81060d37c268aac704505c4fbc55d5ef41ed21728777",
+}
 SHERPA_GPU_BUNDLES = {
     # Offline NeMo Parakeet CTC 110M, fp32. The int8 archive this model's cpu
     # entry uses is deliberately NOT reused here: ONNX Runtime's CUDA provider
@@ -711,16 +728,32 @@ SHERPA_GPU_BUNDLES = {
             },
         },
     },
+    # Offline X-ASR zh+en transducer (punct, checkpoint epoch-99-avg-1), all-fp16.
+    # Converted from the upstream fp32 weights with tools/convert_onnx_fp16.py;
+    # the cpu entry keeps using the packaged mixed int8/fp32 bundle. Measured
+    # ~1.7-2.3x faster than that int8 cpu bundle on Orin5 (jp5.11)/Orin6 (jp6.1)
+    # with transcripts read; do not pair fp16 with cpu (wrong output there).
+    # Single archive on ModelScope rather than per-file COS keys (see
+    # X_ASR_GPU_ARCHIVE above); 7 files unpacked to "dir" in ASR_MODELS.
+    "asr_x_asr_gpu": {
+        "name": "x-asr-zh-en/fp16",
+        "base_url": X_ASR_GPU_MODEL_BASE,
+        "archive": X_ASR_GPU_ARCHIVE,
+    },
 }
 
 
-def ensure_gpu_model(name: str, model_dir: str, progress_cb=None) -> dict[str, str]:
+def ensure_gpu_model(name: str, model_dir: str, progress_cb=None,
+                     stage_cb=None) -> dict[str, str]:
     """Ensure a `device: gpu` weight bundle is present and SHA256-verified.
 
-    Takes the same `progress_cb(pct, mb_done, mb_total)` as ensure_model. These
-    are the largest downloads in the stack — parakeet's fp32 weights are 437 MB
-    and took 81 s on an Orin — and without a callback the card sat on a static
-    "fetching" line for that whole time, which is indistinguishable from hung.
+    Takes the same `progress_cb(pct, mb_done, mb_total)` as ensure_model, plus
+    `stage_cb` for the archive entries (a single ModelScope tar.gz needs an
+    unpack stage after 100%, the same second wait ensure_model's cpu archives
+    report). These are the largest downloads in the stack — parakeet's fp32
+    weights are 437 MB and took 81 s on an Orin — and without a callback the card
+    sat on a static "fetching" line for that whole time, which is
+    indistinguishable from hung.
     """
     bundle = SHERPA_GPU_BUNDLES.get(name)
     if bundle is None:
@@ -728,6 +761,14 @@ def ensure_gpu_model(name: str, model_dir: str, progress_cb=None) -> dict[str, s
             f"No GPU weight bundle named {name!r}; "
             f"available: {sorted(SHERPA_GPU_BUNDLES)}"
         )
+    if "archive" in bundle:
+        model_dir = require_models_subpath(model_dir)
+        entry = bundle["archive"]
+        ensure_verified_archive(
+            bundle.get("name", name), model_dir,
+            _source_url(bundle["base_url"], entry["archive"]),
+            entry, progress_cb=progress_cb, stage_cb=stage_cb)
+        return {}
     return ensure_verified_bundle(name, model_dir, bundle["base_url"],
                                   bundle["files"], progress_cb=progress_cb)
 
