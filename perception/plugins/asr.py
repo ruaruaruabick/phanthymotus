@@ -35,6 +35,7 @@ from plugins.whisper_turbo import WhisperTurboAdapter
 from plugins.qwen3_asr import Qwen3ASRAdapter
 from utils.install_whisper_turbo import MODEL_DIR as WHISPER_TURBO_MODEL_DIR
 from utils.install_qwen3_asr import MODEL_DIR as QWEN3_ASR_MODEL_DIR
+from utils.install_x_asr_fp16 import MODEL_DIR as XASR_FP16_MODEL_DIR
 
 log = logging.getLogger(__name__)
 
@@ -1049,6 +1050,9 @@ class SherpaOnnxXASRAdapter(ASRAdapter):
 # is a table rather than one directory per model. `download` is the
 # model_downloader key; `gpu` entries are size/SHA256-pinned bundles fetched with
 # ensure_gpu_model, `cpu` entries are the legacy archives fetched with ensure_model.
+# An entry with NO `download` key is image-owned: the weights are installed into
+# the image at build time by the matching `utils/install_*.py`, so the plugin
+# never fetches anything at run time.
 #
 # A `gpu` entry is only listed after that (model, device) pair was benchmarked AND
 # its transcripts were read. Speed and self-consistency are not sufficient
@@ -1095,10 +1099,12 @@ ASR_MODELS = {
             # on both lines, while int8/cuda lost a word (实词 -> 食材). fp16 must
             # NOT be used on cpu: under the ORT 1.15.1 cpu wheel it produced
             # dropped/wrong words — provider_for_device refuses that pair.
-            # The unpacked bundle is 299 MiB (313 MB) across 7 files, fetched as a
-            # single 271 MiB tar.gz from ModelScope ruabick/x-asr.
-            "gpu": {"download": "asr_x_asr_gpu", "dtype": "fp16",
-                    "dir": "/models/sherpa-onnx/x-asr-zh-en-gpu"},
+            # The unpacked bundle is 299 MiB (313 MB) across 7 files, shipped as
+            # one 271 MiB tar.gz and baked into the image at build time by
+            # utils/install_x_asr_fp16.py (pinned JuiceFS release, no runtime
+            # download: the evaluation containers have no egress, and fetching it
+            # at plugin init got the ASR container killed at startup).
+            "gpu": {"dtype": "fp16", "dir": XASR_FP16_MODEL_DIR},
         },
     },
     "parakeet-en": {

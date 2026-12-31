@@ -111,6 +111,18 @@ def test_download_keys_resolve():
             assert re.fullmatch(r"[0-9a-f]{40}", REVISION)
             assert len(MANIFEST_SHA256) == 64 and MANIFEST_SIZE > 0
             continue
+        if model == "x-asr-zh-en" and device == "gpu":
+            # Baked at build time, like whisper / qwen3: no runtime download, so
+            # no `download` key — and the build-time installer must carry the
+            # same pin the registry dir name embeds.
+            from utils.install_x_asr_fp16 import (
+                ARCHIVE_SHA256, MODEL_DIR, REVISION, REQUIRED_FILES,
+            )
+            assert spec["dir"] == MODEL_DIR and REVISION in MODEL_DIR
+            assert len(ARCHIVE_SHA256) == 64
+            assert "download" not in spec
+            assert len(REQUIRED_FILES) == 7
+            continue
         key = spec["download"]
         if device == "gpu":
             assert key in model_downloader.SHERPA_GPU_BUNDLES, \

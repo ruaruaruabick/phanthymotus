@@ -1594,13 +1594,21 @@ just a different provider string.
 
 `x-asr-zh-en`'s gpu bundle is the all-fp16 conversion of the same checkpoint
 across 7 files, shipped as one archive `x-asr-zh-en-punct-fp16.tar.gz` (271 MiB;
-299 MiB unpacked) on ModelScope `ruabick/x-asr` (default base
-`https://modelscope.cn/models/ruabick/x-asr/resolve/master`; override with
-`X_ASR_GPU_MODEL_BASE_URL`, `{file}` templates supported), pinned by size
-(284,447,366 B) and SHA256
+299 MiB unpacked), pinned by size (284,447,366 B) and SHA256
 (`10b4be2550f3686e615e81060d37c268aac704505c4fbc55d5ef41ed21728777`) in
-`X_ASR_GPU_ARCHIVE` (`utils/model_downloader.py`). Measured in the perception
-container on Orin5 (jp5.11) and Orin6 (jp6.1) against the int8 cpu bundle:
+`X_ASR_GPU_ARCHIVE` (`utils/model_downloader.py`). Unlike the other gpu entries
+it is **baked into the image at build time** by `utils/install_x_asr_fp16.py`
+(`Dockerfile.jetson`, installed to `/opt/asr-models/x-asr-zh-en-fp16/<revision>`),
+so `ASR_MODELS` has no `download` key for it and the plugin never fetches
+anything at run time — the evaluation containers have no egress, and a startup
+download stalled long enough to kill the container (exit 1). The build fetches
+the archive from the JuiceFS release server
+`http://172.28.4.81:34567/liyuhan/asr/releases/x-asr-zh-en-punct-fp16-r1/`
+(proxies bypassed), with ModelScope `ruabick/x-asr` (base
+`https://modelscope.cn/models/ruabick/x-asr/resolve/master`, overridable with
+`X_ASR_GPU_MODEL_BASE_URL`) as the second source — the pin makes either host
+safe. Measured in the perception container on Orin5 (jp5.11) and Orin6 (jp6.1)
+against the int8 cpu bundle:
 451/265/254/511/875 ms vs 876/475/442/794/1560 ms and
 366/223/214/343/614 ms vs 810/438/408/734/1445 ms on the five packaged test
 clips. Transcripts were read: fp16/cuda matched fp32/cuda on Orin6 and was
