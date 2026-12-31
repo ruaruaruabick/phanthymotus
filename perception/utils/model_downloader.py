@@ -1385,28 +1385,31 @@ def ensure_kokoro_model(model_dir: str, device: str = "gpu",
 
 
 # ── ZipVoice TTS (zipvoice-multi, 24 kHz, fp32 ONNX; GPU-only) ────────────────
-# Fine-tuned checkpoint exp0 epoch-77 (zipvoice_367, fine-tuned from the
-# k2-fsa/ZipVoice base, Apache-2.0; the fine-tuned weights follow the same
-# terms), exported to three fp32 ONNX graphs (opset 16) and repacked for
-# ModelScope as ruabick/zipvoice. One archive for both JetPack lines: plain
-# ONNX Runtime CUDA, so nothing in it is tied to a TensorRT plan or a Python
-# ABI — the piper_phonemize wheel the frontend needs is the only per-line
-# piece and lives beside the archive in the same repo (wheels/).
+# Fine-tuned checkpoint exp_small epoch-10 — the S-tier 55M model derived from
+# exp0 epoch-77 (zipvoice_367, fine-tuned from the k2-fsa/ZipVoice base,
+# Apache-2.0; the fine-tuned weights follow the same terms): fm_decoder
+# feedforward 768 and num_layers [2,2,2,2,2], text_encoder unchanged —
+# exported to three fp32 ONNX graphs (opset 16) and repacked for ModelScope as
+# ruabick/zipvoice. One archive for both JetPack lines: plain ONNX Runtime
+# CUDA, so nothing in it is tied to a TensorRT plan or a Python ABI — the
+# piper_phonemize wheel the frontend needs is the only per-line piece and
+# lives beside the archive in the same repo (wheels/).
 #
 # Pinned from the copy downloaded back out of ModelScope (the same rule as
-# THAI_TTS_ARCHIVE / KOKORO: hash the download, not the source). v2 replaces
-# all 24 voicepack prompts with train.jsonl clips whose stored prompt_duration
-# is <= 5.0 s (3-4.8 s source + up to 0.2 s trailing silence); v1 stays in the
-# repo for rollback but is no longer fetched.
+# THAI_TTS_ARCHIVE / KOKORO: hash the download, not the source). v3 carries the
+# 55M exp_small release with the v2 voicepacks (train.jsonl clips whose stored
+# prompt_duration is <= 5.0 s: 3-4.8 s source + up to 0.2 s trailing silence),
+# tokens and vocos graph unchanged; v2 (exp0 epoch-77 teacher) and v1 stay in
+# the repo for rollback but are no longer fetched.
 ZIPVOICE_MODELSCOPE_REPO = "ruabick/zipvoice"
 ZIPVOICE_MODEL_BASE = os.environ.get(
     "ZIPVOICE_MODEL_BASE_URL",
     f"https://modelscope.cn/models/{ZIPVOICE_MODELSCOPE_REPO}/resolve/master",
 )
 ZIPVOICE_MODEL_ARCHIVE = {
-    "archive": "zipvoice-multi-fp32-v2.tar.gz",
-    "size": 511070019,
-    "sha256": "8976497a102ef1b54875a03d7d5a92e73c806e2dee780393f78804efadaad167",
+    "archive": "zipvoice-multi-fp32-v3.tar.gz",
+    "size": 259347785,
+    "sha256": "3540131efd88c911ce600d5730c3c0879abf2b3432627b1bd58107365dd30158",
 }
 
 
@@ -1415,7 +1418,7 @@ def ensure_zipvoice_model(model_dir: str, progress_cb=None,
     """Ensure the ZipVoice release is installed; return the release directory."""
     model_dir = require_models_subpath(model_dir)
     ensure_verified_archive(
-        "zipvoice-multi/v2",
+        "zipvoice-multi/v3",
         model_dir,
         _source_url(ZIPVOICE_MODEL_BASE, ZIPVOICE_MODEL_ARCHIVE["archive"]),
         ZIPVOICE_MODEL_ARCHIVE,

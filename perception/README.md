@@ -714,7 +714,7 @@ and `mms-th` both run on sherpa-onnx, so `sherpa_onnx` identified neither.
 | `kokoro-multi` | Kokoro-82M v1.0 | 英 / 中 / 日 / 西 / 法 / 意 / 葡 / 印地, code-switching | ONNX Runtime | `/models/kokoro-multi/<device>` |
 | `phanthyvoice-multi` | Kokoro-82M fine-tune, 6 G1 voicepacks | 中 / 英 / 日 / 俄 / 德 / 法 / 西 / 泰, code-switching | TensorRT, GPU | `/models/phanthyvoice-multi/<jp>` |
 | `phanthyvoice-zh-en` | Kokoro-82M fine-tune, 6 female voicepacks | 中 / 英, code-switching | TensorRT, GPU | `/models/phanthyvoice-zh-en/<jp>` |
-| `zipvoice-multi` (default) | ZipVoice 微调 exp0 epoch-77，6 女声 | 中 / 英 / 粤 / 中英混合 | ONNX Runtime CUDA（ort_worker 子进程），GPU | `/models/zipvoice-multi` |
+| `zipvoice-multi` (default) | ZipVoice 微调 exp_small epoch-10（55M S 档），6 女声 | 中 / 英 / 粤 / 中英混合 | ONNX Runtime CUDA（ort_worker 子进程），GPU | `/models/zipvoice-multi` |
 
 `vits2_trt` and `sherpa_onnx` still resolve, via `ENGINE_ALIASES` in
 `plugins/tts.py`, and underscores fold to hyphens first so `vits2_zh_en` works too.
@@ -1009,8 +1009,10 @@ and silently inert) and any `sample_rate` other than 24000.
 
 ### `zipvoice-multi`, ZipVoice on ONNX Runtime CUDA (GPU-only)
 
-A fine-tune of [k2-fsa/ZipVoice](https://github.com/k2-fsa/ZipVoice) (Apache-2.0)
-— **exp0, epoch-77** of the 367-hour set — exported to three fp32 ONNX graphs
+An S-tier fine-tune of [k2-fsa/ZipVoice](https://github.com/k2-fsa/ZipVoice) (Apache-2.0)
+— **exp_small, epoch-10** of the 367-hour set (55M parameters: `fm_decoder`
+feedforward 768 and 2 layers per stage, from a pruned-width init of exp0
+epoch-77; the `text_encoder` is unchanged) — exported to three fp32 ONNX graphs
 (opset 16, 24 kHz): `text_encoder`, `fm_decoder` and `vocos`. Six female
 voicepacks, each with a prompt npz per language (`zh` / `en` / `yue` / `mix`),
 chosen by the same card labels as `phanthyvoice-zh-en`. It is 24 kHz like
@@ -1028,14 +1030,14 @@ fallback. Because `OrtWorker._lock` and the child's single-threaded command loop
 serialise every tenant, one whole-sentence synthesis holds the lock for roughly
 1–4 s on robot 16 and face/Kokoro calls queue behind it.
 
-**Source and archive.** One archive, `zipvoice-multi-fp32-v2.tar.gz`, on
+**Source and archive.** One archive, `zipvoice-multi-fp32-v3.tar.gz`, on
 ModelScope `ruabick/zipvoice` (default base
 `https://modelscope.cn/models/ruabick/zipvoice/resolve/master`; override with
 `ZIPVOICE_MODEL_BASE_URL`, `{file}` templates supported), pinned by size
-(511,070,019 B) and SHA256
-(`8976497a102ef1b54875a03d7d5a92e73c806e2dee780393f78804efadaad167`) in
-`ZIPVOICE_MODEL_ARCHIVE` (`utils/model_downloader.py`); v1 stays on the repo
-for rollback. Both JetPack lines
+(259,347,785 B) and SHA256
+(`3540131efd88c911ce600d5730c3c0879abf2b3432627b1bd58107365dd30158`) in
+`ZIPVOICE_MODEL_ARCHIVE` (`utils/model_downloader.py`); v2 (the exp0 epoch-77
+teacher release) and v1 stay on the repo for rollback. Both JetPack lines
 share it: plain fp32 ONNX is not tied to a TensorRT plan or a Python ABI — the
 only per-line piece is the `piper_phonemize` wheel beside it in the same repo
 (`wheels/`), installed by `Dockerfile.jetson` per line (jp5.11 cp38 / jp6.1
@@ -1055,7 +1057,8 @@ CAM++ cosine similarity to that speaker's training centroid is selected (ties:
 shorter duration, then id), excluding `01yuewen::yuewen_008117`. The eval TSVs
 (`screen` / `final` / `codeswitch` + `extra_tn_codeswitch`) were re-synced to
 the same prompts — targets unchanged — so SIM values on them are not directly
-comparable across v1/v2, while CER is unaffected.
+comparable across v1/v2, while CER is unaffected. The v3 archive carries the
+same 24 v2 voicepacks unchanged.
 
 **Language and voicepack.** `zipvoice_language` is `auto` / `zh` / `en` / `yue`
 / `mix`; `zipvoice_voicepack` is one of the six female labels (the same six as
@@ -1081,7 +1084,8 @@ num2words, Cantonese G2P data and `tokens.txt` — with a build-time self-check
 (`python3 -m plugins.zipvoice_frontend`).
 
 **Measured** (single instance, CUDA EP fp32, threads=4, num_step=8, 12 smoke
-cases, ~60 s of audio):
+cases, ~60 s of audio; measured on the exp0 epoch-77 / v2 release — the S-tier
+v3 graphs have not been re-measured in perception e2e yet):
 
 | box | ORT | overall RTF | first chunk (mean / max) | peak RSS |
 |---|---|---|---|---|

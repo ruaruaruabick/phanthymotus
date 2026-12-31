@@ -721,7 +721,7 @@ def test_ensure_zipvoice_model_forwards_the_pinned_archive(monkeypatch):
     progress, stage = lambda *a: None, lambda *a: None
     out = md.ensure_zipvoice_model("/models/zipvoice-multi", progress, stage)
     assert out == "/models/zipvoice-multi"
-    assert seen["name"] == "zipvoice-multi/v2"
+    assert seen["name"] == "zipvoice-multi/v3"
     assert seen["entry"] is md.ZIPVOICE_MODEL_ARCHIVE
     assert seen["url"] == (
         md.ZIPVOICE_MODEL_BASE.rstrip("/") + "/"
@@ -739,7 +739,7 @@ def test_the_zipvoice_base_url_supports_a_file_template(monkeypatch):
         "https://modelscope.cn/api/v1/models/ruabick/zipvoice/repo"
         "?Revision=master&FilePath={file}")
     md.ensure_zipvoice_model("/models/zipvoice-multi")
-    assert seen["url"].endswith("FilePath=zipvoice-multi-fp32-v2.tar.gz")
+    assert seen["url"].endswith("FilePath=zipvoice-multi-fp32-v3.tar.gz")
 
 
 # ── vendored frontend smoke (skipped when its native deps are absent) ────────
