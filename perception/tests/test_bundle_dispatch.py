@@ -179,3 +179,15 @@ def test_get_all_tools_prefixes_sub_tools_only(bundle_cls):
     assert names == {"face_recognition", "asr", "asr_start"}
     for name in names:
         assert bundle.owns(name), name
+
+
+def test_resolve_ports_honors_container_env_overrides(bundle_cls):
+    """Darvin runs multiple host-network containers with distinct MCP_PORT /
+    WS_PORT env vars; ignoring them makes instance 1 crash on port 15720."""
+    import main
+
+    cfg = {"mcp_port": 15720, "ws_port": 15721}
+    assert main._resolve_ports(cfg, {}) == (15720, 15721)
+    assert main._resolve_ports(cfg, {"MCP_PORT": "", "WS_PORT": ""}) == (15720, 15721)
+    assert main._resolve_ports(cfg, {"MCP_PORT": "15820", "WS_PORT": "15821"}) == (15820, 15821)
+    assert main._resolve_ports({}, {"MCP_PORT": "15920"}) == (15920, 15721)

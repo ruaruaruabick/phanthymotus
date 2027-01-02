@@ -698,15 +698,17 @@ print('[build] zxing-cpp:', version('zxing-cpp'), 'ok,', \
 # build rather than ship a card that can only report an import error.
 RUN python3 -c "import cv2; cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50); print('[build] cv2.aruco', cv2.__version__)"
 
-# ── X-ASR fp16 GPU weights (baked into the image) ────────────────
-# The darvin evaluation containers have no egress of their own. Fetching these
-# 271 MiB from ModelScope at plugin init stalled for three minutes and aborted
-# the ASR container with exit code 1, so the weights are installed here instead
-# and ASR_MODELS points at the baked directory (no `download` key → nothing to
-# fetch at run time). Archive pinned by size + SHA256, served from the JuiceFS
-# release server with ModelScope as the fallback source
-# (utils/install_x_asr_fp16.py). Placed last so the ~16 GB above stays cached.
-RUN cd /work && python3 -m utils.install_x_asr_fp16
+# ── X-ASR fp16 GPU weights + Silero VAD (baked into the image) ───
+# The darvin evaluation containers have no host /models mount and should make
+# zero network calls at run time. Fetching 271 MiB from ModelScope at plugin
+# init stalled startup for three minutes, so the weights are installed here
+# instead and ASR_MODELS points at the baked directory (no `download` key).
+# Archive pinned by size + SHA256, served from the JuiceFS release servers
+# with ModelScope as the fallback source (utils/install_x_asr_fp16.py). Also
+# pre-populate silero_vad.onnx (~1.8 MB from COS) so _vad_worker needs no
+# runtime download on darvin. Placed last so the ~16 GB above stays cached.
+RUN cd /work && python3 -m utils.install_x_asr_fp16 && \
+    python3 -c "from utils.model_downloader import ensure_model; ensure_model('vad', '/models/sherpa-onnx/vad')"
 
 EXPOSE 15720
 EXPOSE 15721

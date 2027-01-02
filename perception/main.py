@@ -771,12 +771,25 @@ def _start_registration(mcp_port: int, name: str, category: str):
     threading.Thread(target=_run, daemon=True, name="register").start()
 
 
+def _resolve_ports(cfg: dict, environ=None) -> tuple[int, int]:
+    """Resolve MCP and WebSocket ports, letting container env vars override YAML.
+
+    Darvin launches multiple host-network containers on the same Jetson with
+    distinct MCP_PORT / WS_PORT env vars (15720/15721, 15820/15821, ...).
+    Ignoring those makes every instance after the first collide on 15720 and
+    exit with code 1.
+    """
+    env = os.environ if environ is None else environ
+    mcp_port = int(env.get("MCP_PORT") or cfg.get("mcp_port", 15720))
+    ws_port = int(env.get("WS_PORT") or cfg.get("ws_port", 15721))
+    return mcp_port, ws_port
+
+
 def main():
     global _bundle
 
     cfg      = _load_config()
-    mcp_port = int(cfg.get("mcp_port", 15720))
-    ws_port  = int(cfg.get("ws_port",  15721))
+    mcp_port, ws_port = _resolve_ports(cfg)
 
     log.info(f"perception bundle starting, mcp_port={mcp_port}, ws_port={ws_port}")
     log.info(f"config: plugins.asr.enabled={cfg.get('plugins',{}).get('asr',{}).get('enabled')}, "

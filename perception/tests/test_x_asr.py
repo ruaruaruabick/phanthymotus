@@ -65,3 +65,14 @@ def test_gpu_bundle_is_a_pinned_modelscope_archive(monkeypatch):
     assert md.X_ASR_GPU_ARCHIVE["size"] > 0
     assert len(md.X_ASR_GPU_ARCHIVE["sha256"]) == 64
     assert "ruabick/x-asr" in md.X_ASR_GPU_MODEL_BASE
+
+
+def test_install_x_asr_fp16_sources_and_private_host_detection():
+    from utils import install_x_asr_fp16 as inst
+
+    assert inst.RELEASE_BASE in inst.SOURCES
+    assert inst.DARVIN_RELEASE_BASE in inst.SOURCES
+    assert inst.SOURCES[-1].startswith("https://")
+    assert inst._is_private_host(inst.RELEASE_BASE) is True
+    assert inst._is_private_host(inst.DARVIN_RELEASE_BASE) is True
+    assert inst._is_private_host("https://modelscope.cn/models/ruabick/x-asr") is False
