@@ -556,3 +556,11 @@ def test_a_token_only_keyword_yields_no_wake_word_rather_than_a_guess():
 
     assert asr.resolve_trigger_mode("kws", cfg) == "asr_kws"
     assert "asr_kws_keyword" not in cfg
+
+
+def test_gpu_min_ram_gb_degrades_low_memory_boards_to_cpu(monkeypatch):
+    monkeypatch.setattr(asr, "_system_ram_gb", lambda: 7.4)
+    assert asr._effective_device({"gpu_min_ram_gb": 10}, "x-asr-zh-en", "gpu") == "cpu"
+    assert asr._effective_device({}, "x-asr-zh-en", "gpu") == "gpu"
+    monkeypatch.setattr(asr, "_system_ram_gb", lambda: 15.6)
+    assert asr._effective_device({"gpu_min_ram_gb": 10}, "x-asr-zh-en", "gpu") == "gpu"

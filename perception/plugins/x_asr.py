@@ -18,6 +18,14 @@ SAMPLE_RATE = 16000
 TAIL_PADDING_SECONDS = 0.5
 MAX_ACTIVE_PATHS = 10
 HOTWORDS_SCORE = 2.5
+# The exported Zipformer encoder bakes a finite positional-encoding table into
+# /encoder/0/layers.0/self_attn_weights/Reshape_3: a 43.3 s utterance exceeded
+# it and failed with a Reshape mismatch. Splitting utterances longer than 25 s
+# at low-energy pauses stays well inside that limit and bounds O(T^2) attention
+# memory on Jetson unified RAM.
+MAX_DECODE_SECONDS = 25.0
+MIN_SPLIT_SECONDS = 15.0
+SPLIT_WINDOW_SECONDS = 0.2
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +53,71 @@ _CANTONESE_MARKERS = frozenset(
 )
 _CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 _LATIN_RE = re.compile(r"[A-Za-z]")
+_CJK_PUNCT = frozenset("，。！？；：、（）《》【】「」『』“”‘’")
+
+
+def _is_cjk_or_punct(ch: str) -> bool:
+    return bool(_CJK_RE.match(ch)) or ch in _CJK_PUNCT
+
+
+def _join_transcripts(parts: list[str]) -> str:
+    """Concatenate chunk transcripts without breaking CJK or gluing English words."""
+    out = ""
+    for raw in parts:
+        chunk = raw.strip()
+        if not chunk:
+            continue
+        if not out:
+            out = chunk
+            continue
+        if _is_cjk_or_punct(out[-1]) and _is_cjk_or_punct(chunk[0]):
+            out += chunk
+        else:
+            out += " " + chunk
+    return out
+
+
+def _split_long_audio(
+    samples: list[float],
+    sample_rate: int,
+    max_seconds: float = MAX_DECODE_SECONDS,
+    min_seconds: float = MIN_SPLIT_SECONDS,
+    window_seconds: float = SPLIT_WINDOW_SECONDS,
+) -> list[tuple[int, list[float]]]:
+    """Split audio longer than `max_seconds` at low-energy pause windows.
+
+    Returns ``[(start_sample_offset, chunk_samples), ...]``. Utterances at or
+    below ``max_seconds`` pass through untouched in a single chunk.
+    """
+    max_samples = max(1, int(sample_rate * max_seconds))
+    if len(samples) <= max_samples:
+        return [(0, samples)]
+
+    min_samples = max(1, min(max_samples - 1, int(sample_rate * min_seconds)))
+    win = max(1, int(sample_rate * window_seconds))
+    step = max(1, win // 2)
+    stride = 4  # subsample energy check 4x for speed in pure Python
+
+    chunks: list[tuple[int, list[float]]] = []
+    offset = 0
+    total = len(samples)
+    while total - offset > max_samples:
+        search_start = offset + min_samples
+        search_end = offset + max_samples
+        best_cut = search_end
+        best_energy = float("inf")
+        pos = search_start
+        while pos + win <= search_end:
+            energy = sum(x * x for x in samples[pos : pos + win : stride])
+            if energy < best_energy:
+                best_energy = energy
+                best_cut = pos + win // 2
+            pos += step
+        chunks.append((offset, samples[offset:best_cut]))
+        offset = best_cut
+    if offset < total:
+        chunks.append((offset, samples[offset:]))
+    return chunks
 
 
 def weight_files(device: str) -> tuple[str, str, str]:
@@ -195,6 +268,14 @@ class XASRAdapter:
     def transcribe(self, wav_bytes: bytes, language: str) -> str:
         return self.transcribe_aligned(wav_bytes, language)[0]
 
+    def _decode_chunk(self, sample_rate: int, chunk: list[float]):
+        padded = chunk + [0.0] * int(sample_rate * TAIL_PADDING_SECONDS)
+        with self._decode_lock:
+            stream = self._recognizer.create_stream()
+            stream.accept_waveform(sample_rate, padded)
+            self._recognizer.decode_streams([stream])
+            return stream.result
+
     def transcribe_aligned(self, wav_bytes: bytes, language: str) -> tuple[str, dict]:
         del language
         with wave.open(io.BytesIO(wav_bytes), "rb") as wav_file:
@@ -208,14 +289,33 @@ class XASRAdapter:
             sample / 32768.0
             for sample in struct.unpack(f"<{sample_count}h", pcm)
         ]
-        samples.extend([0.0] * int(sample_rate * TAIL_PADDING_SECONDS))
 
-        with self._decode_lock:
-            stream = self._recognizer.create_stream()
-            stream.accept_waveform(sample_rate, samples)
-            self._recognizer.decode_streams([stream])
-            result = stream.result
-        alignment = {'tokens': list(getattr(result, 'tokens', ()) or ()),
-                     'timestamps': list(getattr(result, 'timestamps', ()) or ()),
-                     'duration_s': sample_count / sample_rate}
-        return str(getattr(result, "text", result or "")).strip(), alignment
+        chunks = _split_long_audio(samples, sample_rate)
+        if len(chunks) > 1:
+            log.info(
+                "[asr] X-ASR splitting %.1fs utterance into %d chunks (<=%.0fs each)",
+                sample_count / sample_rate,
+                len(chunks),
+                MAX_DECODE_SECONDS,
+            )
+
+        texts: list[str] = []
+        tokens: list[str] = []
+        timestamps: list[float] = []
+        for offset, chunk in chunks:
+            result = self._decode_chunk(sample_rate, chunk)
+            text = str(getattr(result, "text", result or "")).strip()
+            if text:
+                texts.append(text)
+            chunk_tokens = list(getattr(result, "tokens", ()) or ())
+            chunk_ts = list(getattr(result, "timestamps", ()) or ())
+            offset_s = offset / sample_rate
+            tokens.extend(chunk_tokens)
+            timestamps.extend(t + offset_s for t in chunk_ts)
+
+        alignment = {
+            "tokens": tokens,
+            "timestamps": timestamps,
+            "duration_s": sample_count / sample_rate,
+        }
+        return _join_transcripts(texts), alignment

@@ -55,7 +55,11 @@ plugins:
     # TTS that is enough to run the box out of memory, so cpu is the default
     # even on images that could use the GPU. Numbers in utils/onnx_provider.py.
     device: gpu
-    num_threads: 2   # cpu only; 4 buys ~1.2-1.5x. Ignored on gpu.
+    # Automatically fall back to cpu (int8) on <=8 GB unified-memory boxes
+    # (e.g. Orin5 / JP5.1.1) where two concurrent CUDA ASR containers (~2.5-3 GB
+    # each) exceed 7.4 GiB and get OOM-killed (exit 137). 16 GB Orin6 stays gpu.
+    gpu_min_ram_gb: 10
+    num_threads: 3   # cpu only; ignored on gpu.
     # Decode 1 s of silence after the model loads. On gpu the first inference
     # costs ~1.7 s (lazy kernels, cuDNN autotune, memory pool) against a 58 ms
     # steady state; without this the operator pays it on their first utterance.

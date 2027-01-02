@@ -59,6 +59,12 @@ MIN_CHUNK_BYTES    = 1024  # 512 samples — one Silero VAD window
 # has returned.
 MODEL_LOAD_GRACE_S = 3.0
 
+# How long `start` waits for a first audio chunk before returning `running`.
+# A live robot mic publishes every 32 ms, so 0.2 s still catches an active
+# stream while avoiding a 10 s dead-wait per call when the caller starts
+# publishing only after `start` returns (e.g. benchmark harnesses).
+FIRST_CHUNK_WAIT_S = 0.2
+
 # Longest utterance sherpa's VAD will hold open before it force-cuts, and the
 # capacity of the circular buffer it holds that utterance in.
 #
@@ -1333,6 +1339,35 @@ _REGISTRY_DIRS = {spec["dir"]
                   for spec in info["devices"].values()}
 
 
+def _system_ram_gb() -> float:
+    """Total physical RAM in GiB from /proc/meminfo, or 0.0 if unreadable."""
+    try:
+        with open("/proc/meminfo") as handle:
+            for line in handle:
+                if line.startswith("MemTotal:"):
+                    return int(line.split()[1]) / (1024 * 1024)
+    except (OSError, ValueError, IndexError):
+        pass
+    return 0.0
+
+
+def _effective_device(cfg: dict, model_name: str, device: str) -> str:
+    """Apply optional `gpu_min_ram_gb` guard to prevent OOM on <=8 GB boards."""
+    device = _usable_device(model_name, device)
+    min_ram = float(cfg.get("gpu_min_ram_gb") or 0)
+    if device == "gpu" and min_ram > 0:
+        devices = ASR_MODELS.get(model_name, {}).get("devices", {})
+        ram_gb = _system_ram_gb()
+        if "cpu" in devices and 0 < ram_gb < min_ram:
+            log.warning(
+                "[asr] host RAM %.1f GiB < gpu_min_ram_gb=%.1f; using cpu for '%s' "
+                "to avoid OOM on multi-instance unified-memory boards",
+                ram_gb, min_ram, model_name,
+            )
+            return "cpu"
+    return device
+
+
 def _usable_device(model_name: str, device: str) -> str:
     """The device `model_name` will really load on: the one asked for if it has
     weights there, else cpu, else the only device it has (Whisper is gpu-only)."""
@@ -1395,6 +1430,7 @@ def _build_asr_adapter(cfg: dict, on_status=None) -> Optional[ASRAdapter]:
                     "support: %s", model_name, device, _usable_device(model_name, device),
                     device, ", ".join(asr_models_supporting(device)) or "(none)")
         device = _usable_device(model_name, device)
+    device = _effective_device(cfg, model_name, device)
     spec = model_info["devices"][device]
 
     model_dir = _model_dir_for(cfg, spec)
@@ -1618,7 +1654,7 @@ def _vad_worker(pcm_q: multiprocessing.Queue, result_q: multiprocessing.Queue,
 
     while not stop_evt.is_set():
         try:
-            audio_item = pcm_q.get(timeout=1)
+            audio_item = pcm_q.get(timeout=0.2)
             pcm, ts = audio_item[:2]
             capture_trusted = len(audio_item) <= 2 or bool(audio_item[2])
         except Exception:
@@ -1889,13 +1925,14 @@ class _ASRNode(Node):
         self._worker_thread.start()
         self.state = "starting"
         log.info("[asr] waiting for first audio chunk...")
-        # Block until first audio chunk arrives or stop() cancels (timeout to avoid infinite hang)
-        got_chunk = self._first_chunk_event.wait(timeout=10)
+        # Short grace wait so a live mic stream is caught immediately, without
+        # penalising callers that start publishing only after `start` returns.
+        got_chunk = self._first_chunk_event.wait(timeout=FIRST_CHUNK_WAIT_S)
         if self._stop_event.is_set():
             self.state = "idle"
             return {"state": "idle"}
         if not got_chunk:
-            log.warning("[asr] timeout waiting for first audio chunk (10s), starting anyway")
+            log.info("[asr] no audio chunk within %.1fs, starting anyway", FIRST_CHUNK_WAIT_S)
         # Wait for worker to finish initialization (IPA precompute etc.)
         self._worker_ready.wait(timeout=5)
         if self.state == "error":
@@ -2589,7 +2626,7 @@ class ASRPlugin:
         # next `config` comparison report what is actually loaded.
         self._device       = normalize_device(plugin_cfg.get('device'),
                                              plugin_cfg.get('hw_provider'))
-        self._device = _usable_device(self._asr_model, self._device)
+        self._device = _effective_device(plugin_cfg, self._asr_model, self._device)
         self._plugin_cfg   = plugin_cfg
         self._loading      = False
         self._load_error   = None

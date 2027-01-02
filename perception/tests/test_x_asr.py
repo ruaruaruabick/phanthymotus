@@ -76,3 +76,31 @@ def test_install_x_asr_fp16_sources_and_private_host_detection():
     assert inst._is_private_host(inst.RELEASE_BASE) is True
     assert inst._is_private_host(inst.DARVIN_RELEASE_BASE) is True
     assert inst._is_private_host("https://modelscope.cn/models/ruabick/x-asr") is False
+
+
+def test_split_long_audio_cuts_at_low_energy_pause_and_bounds_length():
+    sr = 16000
+    # 20s speech + 0.5s silence + 23.5s speech = 44s (mirrors case 25 = 43.6s)
+    samples = [0.5] * (20 * sr) + [0.0] * (sr // 2) + [0.5] * (23 * sr + sr // 2)
+    chunks = x_asr._split_long_audio(samples, sr)
+    assert len(chunks) == 2
+    assert chunks[0][0] == 0
+    # Cut lands inside the 20.0s..20.5s silence pause
+    assert 20 * sr <= len(chunks[0][1]) <= int(20.5 * sr)
+    assert chunks[1][0] == len(chunks[0][1])
+    assert sum(len(c) for _, c in chunks) == len(samples)
+    assert all(len(c) <= int(x_asr.MAX_DECODE_SECONDS * sr) for _, c in chunks)
+
+
+def test_split_long_audio_leaves_short_utterances_untouched():
+    sr = 16000
+    samples = [0.1] * (12 * sr)
+    chunks = x_asr._split_long_audio(samples, sr)
+    assert len(chunks) == 1
+    assert chunks[0][0] == 0 and chunks[0][1] is samples
+
+
+def test_join_transcripts_handles_english_and_chinese():
+    assert x_asr._join_transcripts(["Hello world.", "How are you?"]) == "Hello world. How are you?"
+    assert x_asr._join_transcripts(["今天天气不错，", "我们出发吧。"]) == "今天天气不错，我们出发吧。"
+    assert x_asr._join_transcripts(["", "only one", "  "]) == "only one"

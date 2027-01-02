@@ -788,6 +788,14 @@ def _resolve_ports(cfg: dict, environ=None) -> tuple[int, int]:
 def main():
     global _bundle
 
+    # Use 'spawn' for child processes (e.g. ASR's _vad_worker) so they never
+    # fork() an already-initialised CUDA / ONNX Runtime / ROS2 process.
+    import multiprocessing
+    try:
+        multiprocessing.set_start_method("spawn")
+    except RuntimeError:
+        pass
+
     cfg      = _load_config()
     mcp_port, ws_port = _resolve_ports(cfg)
 
